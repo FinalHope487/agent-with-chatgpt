@@ -31,7 +31,8 @@ Install "Agent with ChatGPT" on this machine. Do every step yourself, in order, 
 5. Copy the whole folder skill/agents-with-chatgpt/ to AGENT_HOME/skills/agents-with-chatgpt/ (replace the old copy if there is one). Then open the reference file for you: references/codex-with-chatgpt.md if you are Codex, references/claude-with-chatgpt.md if you are Claude Code (inside that copied folder). Replace the text <ACTUAL_CHECKOUT_PATH> in it with the absolute path of the cloned folder.
 6. Read AGENT_HOME/skills/agents-with-chatgpt/SKILL.md, then the reference file from step 5, and carry out its "Workflow: first-time setup" exactly as written for my current project. Use the single shared hub connection. Never create a separate connector for this project.
 7. Ask me only for things you cannot do yourself: logging in to ChatGPT or Cloudflare, a CAPTCHA, 2FA, a consent screen, or a choice the setup asks for. Give me one action at a time. Never say a browser step is done unless you checked it.
-8. Finish with this checklist, each line PASS or FAIL: build OK, Skill installed, ChatGPT connected, file-read test. For the file-read test write down the workspaceId returned by "workspace add" and the workspaceId ChatGPT returned from workspace_info after reading a top-level file of my project; PASS only if they are identical. If any line is FAIL, say the install is not complete and why.
+8. Once the setup works, if the file AGENT_HOME/agents-with-chatgpt-involvement.md does not exist, read references/involvement-setup.md in the installed Skill folder and run that short interview with me once. If the file exists, skip this step.
+9. Finish with this checklist, each line PASS or FAIL: build OK, Skill installed, ChatGPT connected, file-read test. For the file-read test write down the workspaceId returned by "workspace add" and the workspaceId ChatGPT returned from workspace_info after reading a top-level file of my project; PASS only if they are identical. If any line is FAIL, say the install is not complete and why.
 ```
 
 That's the whole install. Afterwards, tell your agent:
@@ -94,6 +95,12 @@ Update "Agent with ChatGPT". Follow these steps in order.
 ```
 
 If something misbehaves, update first, then see [Troubleshooting](docs/troubleshooting.md).
+
+## Tell your agent when to use ChatGPT (optional)
+
+By default your agent decides, task by task, when to call ChatGPT, whether to open a new ChatGPT chat, and what result to ask for. ChatGPT acts as a read-only reviewer, and the agent makes every edit.
+
+The install asks you these questions once. You can also say **"Set up ChatGPT involvement"** at any time to redo them. If the file is still missing, the Skill asks once the first time it is used. Your agent asks a few questions with its built-in question tool (which situations should go to ChatGPT, which should not, what extra context to give it first, what form of answer you want back) and saves a short advice file, `agents-with-chatgpt-involvement.md`, in the agent's home folder. It is advice only: it never overrides the Skill's rules, a missing answer means "use your judgment", and deleting the file restores the default.
 
 ## Security and limits
 

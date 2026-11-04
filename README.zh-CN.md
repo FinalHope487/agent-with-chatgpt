@@ -31,7 +31,8 @@
 5. 把整个 skill/agents-with-chatgpt/ 文件夹复制到 AGENT_HOME/skills/agents-with-chatgpt/（已有旧版就覆盖）。然后在复制后的文件夹里打开属于你的 reference 文件：你是 Codex 就打开 references/codex-with-chatgpt.md，你是 Claude Code 就打开 references/claude-with-chatgpt.md。把其中的 <ACTUAL_CHECKOUT_PATH> 替换为克隆文件夹的绝对路径。
 6. 阅读 AGENT_HOME/skills/agents-with-chatgpt/SKILL.md，再阅读第 5 步的那个 reference 文件，针对我当前的项目，严格按其中的 "Workflow: first-time setup" 执行。使用唯一共享的 hub 连接，不要为这个项目单独创建连接器。
 7. 只有你自己做不到的事才问我：登录 ChatGPT 或 Cloudflare、验证码、二次验证、授权确认，或配置流程要求我做的选择。每次只给我一个操作。没有亲自确认过的浏览器步骤，不得说已经完成。
-8. 最后给出下面的检查清单，每行写 PASS 或 FAIL：构建成功、Skill 已安装、ChatGPT 已连接、文件读取测试。文件读取测试要写下 "workspace add" 返回的 workspaceId，以及 ChatGPT 读取我项目的一个顶层文件后通过 workspace_info 返回的 workspaceId，两者完全一致才算 PASS。只要有一行 FAIL，就说明安装未完成并说明原因。
+8. 配置成功后，如果 AGENT_HOME/agents-with-chatgpt-involvement.md 不存在，就阅读已安装 Skill 文件夹里的 references/involvement-setup.md，向我进行一次这段简短的访谈。文件已存在就跳过这一步。
+9. 最后给出下面的检查清单，每行写 PASS 或 FAIL：构建成功、Skill 已安装、ChatGPT 已连接、文件读取测试。文件读取测试要写下 "workspace add" 返回的 workspaceId，以及 ChatGPT 读取我项目的一个顶层文件后通过 workspace_info 返回的 workspaceId，两者完全一致才算 PASS。只要有一行 FAIL，就说明安装未完成并说明原因。
 ```
 
 安装就这些。之后对 Agent 说：
@@ -94,6 +95,12 @@ c2c doctor -w hub --json
 ```
 
 如果出现异常，先更新，再看[故障排查](docs/troubleshooting.md)。
+
+## 告诉 Agent 什么时候该用 ChatGPT（可选）
+
+默认情况下，Agent 会按任务范围自己判断：什么时候调用 ChatGPT、要不要新开 ChatGPT 对话、要求它回传什么形式的结果。ChatGPT 担任只读审查员，所有修改都由 Agent 完成。
+
+安装时会问你一次这些问题；之后随时说 **"设置 ChatGPT 介入偏好"** 可以重新设置。如果文件仍不存在，Skill 在第一次被使用时也会问一次。Agent 会用内置的提问工具问你几个问题（哪些场合交给 ChatGPT、哪些不要、调用前要多给它什么背景、希望它以什么形式回答），再把结果存成一份很短的建议文件 `agents-with-chatgpt-involvement.md`，放在 Agent 的主目录里。它只是建议：不会覆盖 Skill 的规则，没回答的项目就由 Agent 自行判断，删掉这个文件即可恢复默认。
 
 ## 安全与限制
 

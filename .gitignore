@@ -8,3 +8,6 @@ dist/
 .env.*
 !.env.example
 coverage/
+
+# Personal ChatGPT involvement advice (written by the setup interview; never commit)
+agents-with-chatgpt-involvement.md
