@@ -4,7 +4,7 @@ import { normalizeNamedTunnelHostname } from "./cloudflared-named.js";
 /**
  * DNS-safe label from a workspace name. Non-ASCII names fall back to the id.
  * Every install's hub is named "hub", so it gets its id prefix too: two hubs on one
- * zone (another state dir, or the Claude fork) must not both want `c2c-hub`.
+ * zone (another state dir, or an older fork) must not both want `c2c-hub`.
  */
 export function hostnameSlug(workspaceName: string, workspaceId: string): string {
   if (workspaceName === HUB_KEYWORD) return `c2c-hub-${workspaceId.slice(0, 6)}`;

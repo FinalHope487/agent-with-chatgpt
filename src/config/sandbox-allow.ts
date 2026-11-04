@@ -23,6 +23,15 @@ export function getCodexConfigPath(): string {
   return path.join(getCodexHome(), "config.toml");
 }
 
+/**
+ * True when Codex is set up on this machine. The Codex sandbox allowlist is only
+ * relevant then; without this gate a Claude-only machine would fail `doctor` on a
+ * check it cannot satisfy, and `--fix` would create `~/.codex/config.toml` out of nowhere.
+ */
+export function isCodexInstalled(): boolean {
+  return fs.existsSync(getCodexHome());
+}
+
 /** POSIX slashes are valid in TOML and accepted by Codex on Windows. */
 export function toTomlPath(p: string): string {
   if (/^[a-zA-Z]:[\\/]/.test(p) || p.startsWith("\\\\")) return p.replace(/\\/g, "/");

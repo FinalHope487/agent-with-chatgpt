@@ -76,7 +76,7 @@ export function hubRoot(): string {
   if (!fs.existsSync(readme)) {
     fs.writeFileSync(
       readme,
-      "# hub\n\nPlaceholder workspace for the shared Codex with ChatGPT connector.\nProjects are registered with `c2c workspace add`.\n"
+      "# hub\n\nPlaceholder workspace for the shared Agent with ChatGPT connector.\nProjects are registered with `c2c workspace add`.\n"
     );
   }
   return realOrResolved(dir);
@@ -298,7 +298,7 @@ export function createHubContext(): HubContext {
     resolve(nameOrId?: string): Workspace {
       const all = listRegistered();
       if (all.length === 0) {
-        throw new HubError("NO_WORKSPACES", "No workspaces are registered. Ask Codex to run `c2c workspace add`.");
+        throw new HubError("NO_WORKSPACES", "No workspaces are registered. Ask your coding agent to run `c2c workspace add`.");
       }
       let entry: RegisteredWorkspace | null;
       if (nameOrId === undefined || nameOrId.trim() === "") {

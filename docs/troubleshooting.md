@@ -115,11 +115,14 @@ The Skill installs this automatically during setup.
 If cloudflared is installed in a custom location that is not on `PATH`, set
 `C2C_CLOUDFLARED_PATH` to the executable's absolute path before running `c2c`.
 
-### Every new Codex chat “repairs” the connection / cannot write logs
+### Every new agent chat “repairs” the connection / cannot write logs
 The C2C state directory lives outside the project (macOS:
-`~/Library/Application Support/codex-with-chatgpt`; Windows:
-`%LOCALAPPDATA%\codex-with-chatgpt`). Codex's default sandbox cannot write
-there, so each new chat looks like a health-check failure.
+`~/Library/Application Support/agent-with-chatgpt`; Windows:
+`%LOCALAPPDATA%gent-with-chatgpt`; an existing `claude-with-chatgpt` or
+`codex-with-chatgpt` folder is kept, see `c2c state-dir --json`). The agent's
+default sandbox may not be able to write there, so each new chat looks like a
+health-check failure. Claude Code: allow that directory in its sandbox/permissions.
+Codex: see below.
 
 `c2c setup`, `c2c doctor` and `c2c sandbox-allow` add that directory to
 `[sandbox_workspace_write].writable_roots` in `<codex-home>/config.toml`, where

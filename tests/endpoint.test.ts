@@ -3,6 +3,7 @@ import {
   connectorAction,
   connectorNameFor,
   DEFAULT_CONNECTOR_NAME,
+  LEGACY_CONNECTOR_NAME,
   mcpUrlFromPublic,
   normalizePublicUrl,
   reclaimUserMessage,
@@ -34,10 +35,10 @@ describe("connectorNameFor", () => {
       connectorNameFor({
         workspaceName: "EchoMind",
         workspaceId: "abc123abc123",
-        previousName: "Codex with ChatGPT",
+        previousName: "Claude with ChatGPT · hub",
         hadEndpointBefore: true,
       })
-    ).toBe(DEFAULT_CONNECTOR_NAME);
+    ).toBe("Claude with ChatGPT · hub");
   });
 
   it("keeps the legacy title when this workspace was used before the name field existed", () => {
@@ -47,17 +48,19 @@ describe("connectorNameFor", () => {
         workspaceId: "abc123abc123",
         hadEndpointBefore: true,
       })
-    ).toBe(DEFAULT_CONNECTOR_NAME);
+    ).toBe(LEGACY_CONNECTOR_NAME);
+    expect(LEGACY_CONNECTOR_NAME).toBe("Codex with ChatGPT");
   });
 
-  it("gives a new workspace its own connector title", () => {
+  it("gives a new workspace its own connector title under the merged product name", () => {
+    expect(DEFAULT_CONNECTOR_NAME).toBe("Agent with ChatGPT");
     expect(
       connectorNameFor({
         workspaceName: "Landing",
         workspaceId: "def456def456",
         hadEndpointBefore: false,
       })
-    ).toBe("Codex with ChatGPT · Landing");
+    ).toBe("Agent with ChatGPT · Landing");
   });
 });
 

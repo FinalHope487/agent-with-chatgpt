@@ -1,11 +1,11 @@
-# Codex with ChatGPT — Hub 版
+# Agent with ChatGPT
 
 [English](README.md) | **简体中文**
 
-> 用你已付费的 ChatGPT Plus/Pro 网页版，为 OpenAI Codex 编码 Agent 做规划与代码审查，无需 API Key。一个共享的 MCP 连接器（Cloudflare 隧道、OAuth、只读）服务本机所有项目。
+> 用你已付费的 ChatGPT Plus/Pro 网页版，为你的编码 Agent（**Claude Code** 或 **Codex**）做规划与代码审查，无需 API Key。一个共享的 MCP 连接器（Cloudflare Tunnel、OAuth、只读）服务你本机所有项目。
 
 > [!IMPORTANT]
-> **本仓库是 [XiaoDuoYa/codex-with-chatgpt](https://github.com/XiaoDuoYa/codex-with-chatgpt) 的修改分支（「Hub 版」），依 MIT 许可证使用。** 并非原版，也未获原作者背书。原版版权与许可声明保留在 [LICENSE](LICENSE)。
+> **Agent with ChatGPT 是一个独立项目，派生自 [XiaoDuoYa/codex-with-chatgpt](https://github.com/XiaoDuoYa/codex-with-chatgpt)（MIT），经由其多项目「Hub 版」分支 [FinalHope487/codex-with-chatgpt](https://github.com/FinalHope487/codex-with-chatgpt) 与 Claude Code 移植版而来。**它把这些版本合并为同一份代码、同一个 Skill，同时服务两种 Agent。本项目不是原版，也与原作者、OpenAI、Anthropic 无隶属或背书关系。原版版权与许可声明保留在 [LICENSE](LICENSE)。
 >
 > **改了什么：** 一个共享的 *hub* 连接器服务多个项目。只建一条隧道、一个 ChatGPT 连接器，再用 `c2c workspace add` 登记文件夹。原版是每个项目一条隧道 + 一个连接器。
 >
@@ -26,7 +26,7 @@
 >
 > 单项目模式仍可照常使用（`c2c setup -w <project>`）。Hub 细节见 [Hub 模式](README.md#hub-mode-one-connector-for-every-project) 与 `docs/security.md`。请从 [FinalHope487/codex-with-chatgpt](https://github.com/FinalHope487/codex-with-chatgpt) 安装本版本；想要原版的单项目行为，请使用上游仓库。
 
-> ChatGPT 负责思考，Codex 负责干活。
+> ChatGPT 负责思考，Agent 负责干活。
 
 ## 解决什么问题
 

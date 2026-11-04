@@ -28,7 +28,13 @@ import {
 } from "../tunnel/state.js";
 import { Logger } from "../logger/index.js";
 import { getStateDir } from "../config/paths.js";
-import { ensureSandboxAllowlist, getCodexConfigPath, isStateDirAllowlisted } from "../config/sandbox-allow.js";
+import {
+  ensureSandboxAllowlist,
+  getCodexConfigPath,
+  isCodexInstalled,
+  isStateDirAllowlisted,
+} from "../config/sandbox-allow.js";
+import { checkStateDirWritable } from "../config/state-dir-check.js";
 import {
   addWorkspace,
   HUB_KEYWORD,
@@ -54,6 +60,7 @@ import {
   CHATGPT_PLUGINS_URL,
   connectorAction,
   connectorNameFor,
+  DEFAULT_CONNECTOR_NAME,
   mcpUrlFromPublic,
   normalizePublicUrl,
   readLastEndpoint,
@@ -181,9 +188,17 @@ function tunnelChoicePayload(workspace: Workspace, zoneHint?: string): Record<st
   };
 }
 
-function trySandboxAllow():
-  | { ok: true; added: boolean; alreadyAllowed: boolean; stateDir: string; configPath: string }
-  | { ok: false; added: false; alreadyAllowed: false; error: string } {
+type SandboxAllowOutcome =
+  | { ok: true; skipped: true; reason: string }
+  | { ok: true; skipped?: false; added: boolean; alreadyAllowed: boolean; stateDir: string; configPath: string }
+  | { ok: false; skipped?: false; added: false; alreadyAllowed: false; error: string };
+
+/**
+ * Add the state dir to Codex's sandbox allowlist. Skipped when Codex is not
+ * installed (`force` is for the explicit `sandbox-allow` command).
+ */
+function trySandboxAllow(opts: { force?: boolean } = {}): SandboxAllowOutcome {
+  if (!opts.force && !isCodexInstalled()) return { ok: true, skipped: true, reason: "Codex not detected" };
   try {
     const result = ensureSandboxAllowlist();
     return { ok: true, ...result };
@@ -240,7 +255,7 @@ async function ensureBridgeAndTunnel(
 
 program
   .name("c2c")
-  .description(`${PRODUCT_NAME} — ChatGPT thinks. Codex works.`)
+  .description(`${PRODUCT_NAME} — ChatGPT thinks. Your coding agent works.`)
   .version(VERSION, "-v, --version")
   .configureHelp({ sortSubcommands: true });
 
@@ -322,6 +337,7 @@ program
         say("");
       }
       const sandbox = trySandboxAllow();
+      const stateDir = checkStateDirWritable();
       const { runtime, info, mcpUrl } = await ensureBridgeAndTunnel(root, { tunnel: opts.tunnel });
       const connectorName = mcpUrl
         ? persistWorkspaceEndpoint({
@@ -351,6 +367,7 @@ program
             pairingCode: pairingResult.code,
             pairingExpiresAt: pairingResult.expiresAt,
             sandbox,
+            stateDir,
             tunnel: {
               mode: isNamedTunnelReady(tunnelState) ? "named" : "quick",
               hostname: tunnelState.hostname ?? null,
@@ -368,7 +385,7 @@ program
       say(`配对码：${pairingResult.code}（${Math.round((pairingResult.expiresAt - Date.now()) / 60000)} 分钟内有效）`);
       say("");
       say("下一步：在 ChatGPT 的连接器设置中添加以上地址（OAuth），并在授权页输入配对码。");
-      say("如果你在使用 Codex Skill，这一步会自动完成。");
+      say("如果你在使用 agents-with-chatgpt Skill，这一步会自动完成。");
     } catch (error) {
       handleCliError(error, opts.json);
     }
@@ -460,23 +477,33 @@ program
     const nodeMajor = parseInt(process.versions.node.split(".")[0], 10);
     report.node = { ok: nodeMajor >= 20, detail: `v${process.versions.node}` };
 
-    // Codex sandbox writable_roots (so later chats do not need elevation)
-    if (opts.fix) {
-      const sandbox = trySandboxAllow();
-      if (sandbox.ok) {
-        report.sandbox = { ok: true, detail: sandbox.alreadyAllowed ? "已在白名单" : "已写入白名单" };
-        if (sandbox.added) results.push("已将本地设置目录加入 Codex 沙箱白名单");
+    // The state directory must be writable (an agent sandbox such as Claude Code's can block it)
+    const stateDirCheck = checkStateDirWritable();
+    report.stateDir = stateDirCheck.ok
+      ? { ok: true, detail: stateDirCheck.stateDir }
+      : { ok: false, detail: stateDirCheck.error };
+
+    // Codex sandbox writable_roots (so later chats do not need elevation).
+    // Only when Codex is installed: otherwise there is nothing to allowlist and
+    // the check could never pass.
+    if (isCodexInstalled()) {
+      if (opts.fix) {
+        const sandbox = trySandboxAllow();
+        if (!sandbox.ok) {
+          report.sandbox = { ok: false, detail: sandbox.error };
+        } else if (!sandbox.skipped) {
+          report.sandbox = { ok: true, detail: sandbox.alreadyAllowed ? "已在白名单" : "已写入白名单" };
+          if (sandbox.added) results.push("已将本地设置目录加入 Codex 沙箱白名单");
+        }
       } else {
-        report.sandbox = { ok: false, detail: sandbox.error };
-      }
-    } else {
-      try {
-        const configPath = getCodexConfigPath();
-        const allowed =
-          fs.existsSync(configPath) && isStateDirAllowlisted(fs.readFileSync(configPath, "utf8"), getStateDir());
-        report.sandbox = allowed ? { ok: true, detail: "已在白名单" } : { ok: false, detail: "未在白名单" };
-      } catch (error) {
-        report.sandbox = { ok: false, detail: (error as Error).message };
+        try {
+          const configPath = getCodexConfigPath();
+          const allowed =
+            fs.existsSync(configPath) && isStateDirAllowlisted(fs.readFileSync(configPath, "utf8"), getStateDir());
+          report.sandbox = allowed ? { ok: true, detail: "已在白名单" } : { ok: false, detail: "未在白名单" };
+        } catch (error) {
+          report.sandbox = { ok: false, detail: (error as Error).message };
+        }
       }
     }
 
@@ -538,7 +565,7 @@ program
           previousName: lastEndpoint?.connectorName,
           hadEndpointBefore: Boolean(lastEndpoint),
         })
-      : "Codex with ChatGPT";
+      : DEFAULT_CONNECTOR_NAME;
     const tunnelState = workspace ? readTunnelState(workspace.id) : null;
     const namedReady = tunnelState ? isNamedTunnelReady(tunnelState) : false;
     const namedCredential = namedReady ? inspectNamedTunnelCredentials(tunnelState?.tunnelId) : null;
@@ -711,6 +738,7 @@ program
     say("");
     const labels: Record<string, string> = {
       node: "Node.js",
+      stateDir: "State dir",
       sandbox: "Sandbox",
       workspace: "Workspace",
       registered: "Registered projects",
@@ -921,7 +949,7 @@ acceptUnusedWorkspaceOption(
     .option("--json", "machine-readable output", false)
 )
   .action((opts: { json: boolean }) => {
-    const result = trySandboxAllow();
+    const result = trySandboxAllow({ force: true }); // explicit request: do not gate on detecting Codex
     if (opts.json) {
       say(JSON.stringify(result));
       if (!result.ok) process.exitCode = 1;
@@ -932,8 +960,32 @@ acceptUnusedWorkspaceOption(
       process.exitCode = 1;
       return;
     }
+    if (result.skipped) return;
     if (result.alreadyAllowed) check("沙箱白名单已就绪，后续对话无需再提权");
     else check("已将本地设置目录加入 Codex 沙箱白名单（后续对话无需再提权）");
+  });
+
+// ---------------------------------------------------------------- state-dir (is the local settings directory writable?)
+
+acceptUnusedWorkspaceOption(
+  program
+    .command("state-dir")
+    .description("Check that the local settings directory is writable (agent sandboxes such as Claude Code's can block it)")
+    .option("--json", "machine-readable output", false)
+)
+  .action((opts: { json: boolean }) => {
+    const result = checkStateDirWritable();
+    if (opts.json) {
+      say(JSON.stringify(result));
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
+    if (!result.ok) {
+      cross(`无法写入本地设置目录（${result.stateDir}）：${result.error}`);
+      process.exitCode = 1;
+      return;
+    }
+    check(`本地设置目录可写（${result.stateDir}）`);
   });
 
 // ---------------------------------------------------------------- update-check (once per local day)
@@ -1238,7 +1290,7 @@ program
   .option("--changed-files <filesOrCount>", "comma-separated files or a count", "0")
   .option("--tests <summary>", "e.g. '27 passed'")
   .option("--exit-status <status>", "ok | failed | blocked", "ok")
-  .option("--executor <id>", "id of the executor that ran this iteration, e.g. codex")
+  .option("--executor <id>", "id of the executor that ran this iteration, e.g. codex or claude-code")
   .option("--notes <text>")
   .option("--command <text>", "command whose output may be offered to ChatGPT")
   .option("--output <text>", "command output (prefer --output-file for long logs)")

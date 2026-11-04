@@ -1,11 +1,11 @@
-# Codex with ChatGPT — Hub edition
+# Agent with ChatGPT
 
-> Use your ChatGPT Plus/Pro web subscription as the planning and code-review brain for the OpenAI Codex coding agent, with no API key. One shared MCP connector (Cloudflare Tunnel, OAuth, read-only) serves all your local projects.
+> Use your ChatGPT Plus/Pro web subscription as the planning and code-review brain for your coding agent (**Claude Code** or **Codex**), with no API key. One shared MCP connector (Cloudflare Tunnel, OAuth, read-only) serves all your local projects.
 
 > [!IMPORTANT]
-> **This is a modified fork ("Hub edition") of [XiaoDuoYa/codex-with-chatgpt](https://github.com/XiaoDuoYa/codex-with-chatgpt), used under its MIT license.** It is not the original and is not endorsed by the original authors. The original copyright and license notice are kept in [LICENSE](LICENSE).
+> **Agent with ChatGPT is an independent project derived from [XiaoDuoYa/codex-with-chatgpt](https://github.com/XiaoDuoYa/codex-with-chatgpt) (MIT), by way of its multi-project "Hub edition" fork [FinalHope487/codex-with-chatgpt](https://github.com/FinalHope487/codex-with-chatgpt) and a Claude Code port.** It merges those editions into one codebase with one Skill for both agents. It is not the original, and is not affiliated with or endorsed by the original authors, OpenAI or Anthropic. The original copyright and license notices are kept in [LICENSE](LICENSE).
 >
-> **What it changes:** one shared *hub* connector serves many projects. You create one tunnel and one ChatGPT connector, then register folders with `c2c workspace add`. The original makes one tunnel + one connector per project.
+> **What the Hub edition (inherited here) changes versus the original:** one shared *hub* connector serves many projects. You create one tunnel and one ChatGPT connector, then register folders with `c2c workspace add`. The original makes one tunnel + one connector per project.
 >
 > | Advantages over the original | Disadvantages / trade-offs |
 > |---|---|
@@ -22,34 +22,34 @@
 > - If that hostname already exists in your DNS, the existing DNS record is not overwritten and no error is shown, so the name may keep pointing at another tunnel; give a second hub on the same zone a different name with `--hostname`.
 > - A free-tier Cloudflare account and the `cloudflared` binary are required; `cloudflared tunnel login` is a one-time interactive step.
 >
-> Single-project mode still works unchanged (`c2c setup -w <project>`). Hub details: [Hub mode](#hub-mode-one-connector-for-every-project) and `docs/security.md`. Install this edition from [FinalHope487/codex-with-chatgpt](https://github.com/FinalHope487/codex-with-chatgpt). Want the original, single-project behavior? Use the upstream repo.
+> Single-project mode still works unchanged (`c2c setup -w <project>`). Hub details: [Hub mode](#hub-mode-one-connector-for-every-project) and `docs/security.md`. Want the original, single-project, Codex-only behavior? Use the [upstream repo](https://github.com/XiaoDuoYa/codex-with-chatgpt).
 
-> ChatGPT thinks. Codex works.
-> ChatGPT 负责思考，Codex 负责干活。
+> ChatGPT thinks. Your agent works.
+> ChatGPT 负责思考，Agent 负责干活。
 
 > [!IMPORTANT]
-> **遇到问题？** 请先向 Codex 发送 **「更新 Codex with ChatGPT」** 并重试。更新到最新版本可以解决大多数已知问题。  
-> **Having trouble?** First ask Codex to **“Update Codex with ChatGPT”** and try again. Updating to the latest version resolves most known issues.
+> **遇到问题？** 请先向你的编码 Agent 发送 **「更新 Agent with ChatGPT」** 并重试。更新到最新版本可以解决大多数已知问题。  
+> **Having trouble?** First ask your coding agent to **“Update Agent with ChatGPT”** and try again. Updating to the latest version resolves most known issues.
 
 ## The problem · 解决什么问题
 
-**中文** — ChatGPT 付费订阅的网页版额度大量闲置，Codex 却在消耗紧张的
+**中文** — ChatGPT 付费订阅的网页版额度大量闲置，编码 Agent 却在消耗紧张的
 API 额度做规划和 Review。本项目把"思考"交给你已付费的网页版 ChatGPT，
-Codex 只负责执行。不用 API Key、不搞逆向代理——官方网页 + 只读 MCP 桥接。
+Agent 只负责执行。不用 API Key、不搞逆向代理——官方网页 + 只读 MCP 桥接。
 
 **EN** — ChatGPT Plus/Pro web quota sits idle while your coding agent burns
-scarce API/Codex tokens on planning and review. This project moves the
-thinking to the subscription you already pay for; Codex only executes.
+scarce API/agent tokens on planning and review. This project moves the
+thinking to the subscription you already pay for; the agent only executes.
 No API keys, no reverse proxy — official web UI plus a read-only MCP bridge.
 
 ## What it is · 这是什么
 
-**中文** — 把 ChatGPT 网页版变成 Codex 编码会话的"规划与审查大脑"，执行权
-完全保留在 Codex 手里。你的仓库永远不会被上传：ChatGPT 通过一条安全的、
+**中文** — 把 ChatGPT 网页版变成编码 Agent 会话的"规划与审查大脑"，执行权
+完全保留在 Agent 手里。你的仓库永远不会被上传：ChatGPT 通过一条安全的、
 OAuth 保护的**只读** MCP 连接，按需读取当前工作区里它真正需要的那几行代码。
 
 **EN** — Use the ChatGPT web app as the planning and review brain for your
-Codex coding sessions, while Codex keeps full ownership of execution. Your
+coding-agent sessions, while the agent keeps full ownership of execution. Your
 repository is never uploaded: ChatGPT reads exactly the lines it needs through
 a secure, OAuth-protected, **read-only** MCP connection to your current
 workspace.
@@ -59,22 +59,24 @@ Detailed docs below are in English · 详细中文文档见 **[README.zh-CN.md](
 ## One-paste install · 一段话安装
 
 **中文** — 不懂 git、Node、终端？完全不需要懂。把下面这段话原样复制给你的
-编码 Agent（Codex），然后去倒杯咖啡：
+编码 Agent（Claude Code 或 Codex），然后去倒杯咖啡：
 
 ```text
-请帮我完整安装并配置 Codex with ChatGPT，全程自动，我是不懂技术的小白，
+请帮我完整安装并配置 Agent with ChatGPT，全程自动，我是不懂技术的小白，
 所有事情你自己做：
 
 1. 环境自检：需要 git 和 Node.js ≥ 20，缺什么就自动安装
   （macOS 用 Homebrew，Windows 用 winget），同时安装 cloudflared。
-2. 下载：把 https://github.com/FinalHope487/codex-with-chatgpt 克隆到
-   ~/codex-with-chatgpt（已存在就 git pull 更新）。
+2. 下载：把 https://github.com/FinalHope487/agent-with-chatgpt 克隆到
+   ~/agent-with-chatgpt（已存在就 git pull 更新）。
 3. 构建：在该目录里执行 corepack pnpm install 和 corepack pnpm build。
-4. 安装 Skill：先确定 Codex home：如果设置了非空的 CODEX_HOME 就使用它，
-   否则使用 ~/.codex（Windows 默认为 %USERPROFILE%\.codex）。把仓库里的
-   skill/SKILL.md 复制到 <codex-home>/skills/codex-with-chatgpt/SKILL.md，
-   并把文件中 "The codex-with-chatgpt checkout lives at:" 那一行的路径改成实际克隆路径。
-5. 首次配置：按 SKILL.md 里的 first-time setup 流程执行
+4. 安装 Skill：先确定你自己的 home：你是 Claude Code 就用非空的 CLAUDE_CONFIG_DIR，
+   否则 ~/.claude；你是 Codex 就用非空的 CODEX_HOME，否则 ~/.codex
+   （Windows 默认为 %USERPROFILE%\.claude 或 %USERPROFILE%\.codex）。把仓库里的
+   skill/agents-with-chatgpt/ 整个文件夹复制到 <home>/skills/agents-with-chatgpt/，
+   并把 references/ 里属于你的那份（claude-with-chatgpt.md 或 codex-with-chatgpt.md）
+   中 "The agent-with-chatgpt checkout lives at:" 那一行的路径改成实际克隆路径。
+5. 首次配置：按那份 references 文档里的 first-time setup 流程执行
   （运行 c2c setup，用内置浏览器打开 ChatGPT 配置连接器并输入配对码）。
    全程只用内置浏览器，禁止打开任何第三方浏览器。
 6. 只有遇到需要我登录（ChatGPT / Cloudflare）、验证码或两步验证时才叫我，
@@ -85,23 +87,27 @@ Detailed docs below are in English · 详细中文文档见 **[README.zh-CN.md](
 
 
 **EN** — Don't know git, Node, or terminals? You don't need to. Copy the
-paragraph below, paste it to your coding agent (Codex), and go grab a coffee:
+paragraph below, paste it to your coding agent (Claude Code or Codex), and go
+grab a coffee:
 
 ```text
-Please install and configure "Codex with ChatGPT" for me, fully automatically.
+Please install and configure "Agent with ChatGPT" for me, fully automatically.
 I am a non-technical user — do everything yourself:
 
 1. Check the environment: git and Node.js >= 20 must be available. Install
    anything missing yourself (macOS: Homebrew, Windows: winget). Also install
    cloudflared.
-2. Download: clone https://github.com/FinalHope487/codex-with-chatgpt into
-   ~/codex-with-chatgpt (if it already exists, git pull to update).
+2. Download: clone https://github.com/FinalHope487/agent-with-chatgpt into
+   ~/agent-with-chatgpt (if it already exists, git pull to update).
 3. Build: inside that folder run `corepack pnpm install` then `corepack pnpm build`.
-4. Install the Skill: determine the Codex home first: use a non-empty CODEX_HOME
-   when set, otherwise use ~/.codex (%USERPROFILE%\.codex on Windows). Copy
-   skill/SKILL.md to <codex-home>/skills/codex-with-chatgpt/SKILL.md, and update
-   the line "The codex-with-chatgpt checkout lives at:" to the actual clone path.
-5. First-time setup: follow the SKILL.md "first-time setup" workflow
+4. Install the Skill: determine your own home first. If you are Claude Code use a
+   non-empty CLAUDE_CONFIG_DIR, otherwise ~/.claude. If you are Codex use a non-empty
+   CODEX_HOME, otherwise ~/.codex (on Windows %USERPROFILE%\.claude or %USERPROFILE%\.codex).
+   Copy the whole skill/agents-with-chatgpt/ folder to <home>/skills/agents-with-chatgpt/,
+   and in the reference that is yours (references/claude-with-chatgpt.md or
+   references/codex-with-chatgpt.md) update the line "The agent-with-chatgpt checkout
+   lives at:" to the actual clone path.
+5. First-time setup: follow the "first-time setup" workflow in that reference
    (run c2c setup, configure the ChatGPT connector in the BUILT-IN browser,
    enter the pairing code). Never open a third-party browser.
 6. Only interrupt me for logins (ChatGPT / Cloudflare), CAPTCHAs or 2FA —
@@ -113,9 +119,9 @@ I am a non-technical user — do everything yourself:
 
 
 **Updates · 更新** — The Skill checks GitHub once a day and updates itself when a
-new version is released; no action needed. You can also say "更新 Codex with ChatGPT"
+new version is released; no action needed. You can also say "更新 Agent with ChatGPT"
 anytime. / Skill 每天自动检查一次 GitHub，有新版本会自动更新，无需任何操作；
-也可以随时对 Codex 说"更新 Codex with ChatGPT"。
+也可以随时对编码 Agent 说"更新 Agent with ChatGPT"。
 
 ---
 
@@ -124,25 +130,37 @@ anytime. / Skill 每天自动检查一次 GitHub，有新版本会自动更新�
 
 ## Install → Setup → Use (manual)
 
-Let `<codex-home>` be a non-empty `CODEX_HOME` when set; otherwise use `~/.codex`
-(`%USERPROFILE%\.codex` on Windows).
+1. Install the Skill: copy `skill/agents-with-chatgpt/` to
+   `<claude-home>/skills/agents-with-chatgpt/` (Claude Code; `<claude-home>` is a
+   non-empty `CLAUDE_CONFIG_DIR`, otherwise `~/.claude`) and/or to
+   `<codex-home>/skills/agents-with-chatgpt/` (Codex; `<codex-home>` is a non-empty
+   `CODEX_HOME`, otherwise `~/.codex`). Then set the "checkout lives at:" line in the
+   `references/` document that is yours to the real path of this checkout.
+2. Tell your agent: **"Set up Claude with ChatGPT."** or **"Set up Codex with ChatGPT."**
+   (中文: "使用 Claude with ChatGPT 完成首次配置。" / "使用 Codex with ChatGPT 完成首次配置。")
+3. Use your agent normally: **"Use Claude with ChatGPT to implement XXX."** (or Codex).
 
-1. Install the Codex Skill: copy `skill/` to `<codex-home>/skills/codex-with-chatgpt/`.
-2. Tell Codex: **"Set up Codex with ChatGPT."** (中文: "使用 Codex with ChatGPT 完成首次配置。")
-3. Use Codex normally: **"Use Codex with ChatGPT to implement XXX."**
+One Skill folder serves both agents: `SKILL.md` is a short router and each agent
+reads only its own document under `references/`.
 
-> **Installation scope:** This repository does not publish or install a Codex
-> Web GPT, launcher, or model-catalog entry. Installation consists of building
-> this checkout, installing `skill/SKILL.md` as a Codex Skill, and running
-> `c2c setup` to configure the ChatGPT connector. For Web GPT or model-catalog
-> problems, see [troubleshooting](docs/troubleshooting.md).
+> **Installation scope:** This repository does not publish or install a Web GPT,
+> launcher, or model-catalog entry. Installation consists of building this
+> checkout, installing `skill/agents-with-chatgpt/`, and running `c2c setup` to
+> configure the ChatGPT connector. For Web GPT or model-catalog problems, see
+> [troubleshooting](docs/troubleshooting.md).
+
+**State directory.** Settings, tokens and the project registry live in
+`agent-with-chatgpt` under your OS settings folder. If a `claude-with-chatgpt` or
+`codex-with-chatgpt` folder from an earlier edition already exists there, it keeps
+being used, so an existing connection survives the upgrade. `c2c state-dir --json`
+prints the one in use and checks that it is writable.
 
 That's the whole manual. You don't need to know what MCP, OAuth, tunnels,
-ports or localhost are — Codex configures everything automatically and you
+ports or localhost are — your agent configures everything automatically and you
 just see:
 
 ```
-Codex with ChatGPT
+Agent with ChatGPT
 
 ✓ Project detected
 ✓ Workspace Bridge started
@@ -157,7 +175,7 @@ The only steps that may need you: logging into ChatGPT (and, if you want a
 stable hostname, logging into Cloudflare once). A **new** workspace also asks
 you to create a ChatGPT Project (collection) once — pick **project-only
 memory**, name it after the workspace. If the sidebar has no Projects row,
-hover **Chats**, open the … menu, and choose **Organize by project**. Codex
+hover **Chats**, open the … menu, and choose **Organize by project**. Your agent
 then saves that collection link and starts chats from that page. Existing
 workspaces that already have a C2C chat stay on the old one-conversation
 style until you ask to switch.
@@ -187,14 +205,14 @@ Machine-wide defaults so a new project asks nothing: `c2c prefs set --default-zo
 ### Optional stable hostname
 
 The default public address is a temporary Cloudflare URL. It changes when the
-bridge restarts, and Codex repairs ChatGPT by deleting that workspace's
+bridge restarts, and your agent repairs ChatGPT by deleting that workspace's
 connector and adding it again.
 
 If you have a Cloudflare account and a domain already on Cloudflare, first-time
 setup (and the next coding session, once) will ask whether you want a stable
 hostname such as `c2c-<project>.your-domain.com`. That path opens a browser so
 you can authorize Cloudflare. After that, the ChatGPT connector keeps working
-across restarts. If you skip it, or the login fails, Codex stays on the temporary
+across restarts. If you skip it, or the login fails, the agent stays on the temporary
 address — same features, just a slower repair.
 
 Credentials stay in the OS app state directory, not in the project.
@@ -219,19 +237,19 @@ Credentials stay in the OS app state directory, not in the project.
                         │  read-only
                         ▼
              ┌─────────────────────┐          ┌─────────────────────┐
-             │   Local Workspace   │◀─────────│    Codex Harness    │
+             │   Local Workspace   │◀─────────│    Agent Harness    │
              └─────────────────────┘ edit/git │ shell / tests / fix │
                                               └─────────────────────┘
 ```
 
-- **Control plane (Computer Use)**: Codex and ChatGPT exchange tiny structured
+- **Control plane (browser)**: your agent and ChatGPT exchange tiny structured
   `[C2C]` state messages — `INIT → PLAN → EXECUTED → REVIEW → DONE`. No diffs,
   no logs, no file bodies are ever pasted.
 - **Data plane (MCP)**: ChatGPT pulls what it needs itself through 10 read-only
   tools: `workspace_info`, `list_directory`, `read_file`, `search_workspace`,
   `git_status`, `git_diff`, `test_status`, `execution_summary`,
   `execution_output`, `read_image`.
-- **Independent review**: after Codex executes, ChatGPT inspects the actual
+- **Independent review**: after the agent executes, ChatGPT inspects the actual
   git diff and test records through MCP — it never trusts "all tests passed"
   claims blindly.
 
@@ -270,7 +288,8 @@ pnpm build          # -> dist/, exposes the `c2c` bin
 pnpm test           # vitest: 150 tests (path security, OAuth, pairing, MCP e2e)
 
 c2c setup           # bridge + tunnel + pairing code, all in one
-c2c sandbox-allow   # whitelist the settings dir in Codex (macOS + Windows)
+c2c sandbox-allow   # whitelist the settings dir in Codex (only needed when you use Codex)
+c2c state-dir       # check the settings dir is writable (agent sandboxes can block it)
 c2c status / doctor / pair / unpair / logs / stop
 ```
 
@@ -286,7 +305,7 @@ Docs: [architecture](docs/architecture.md) · [protocol](docs/protocol.md) ·
 ```
 src/
   bridge/     loopback HTTP server, port recovery, admin API
-  mcp/        9 read-only tools, stateless Streamable HTTP
+  mcp/        10 read-only tools (+ list_workspaces in hub mode), stateless Streamable HTTP
   auth/       OAuth 2.1 (PKCE, DCR, refresh rotation, revocation)
   pairing/    one-time pairing codes (CSPRNG, TTL, rate limits)
   workspace/  path containment, sensitive-file policy, search, git
@@ -294,7 +313,7 @@ src/
   execution/  execution records for the review loop
   process/    daemon lifecycle
   cli/        the c2c CLI
-skill/        the Codex Skill (the real UX layer)
+skill/        agents-with-chatgpt: one Skill folder for Claude Code and Codex (the real UX layer)
 tests/        unit + integration tests
 docs/         architecture / protocol / security / troubleshooting
 ```
@@ -308,14 +327,13 @@ connector setup, zero-touch first-run experience.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Original work © codex-with-chatgpt contributors; this project's changes © agent-with-chatgpt contributors.
 
-## Star History
+## Roadmap
 
-<a href="https://www.star-history.com/?repos=xiaoduoya%2Fcodex-with-chatgpt&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=xiaoduoya/codex-with-chatgpt&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=xiaoduoya/codex-with-chatgpt&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=xiaoduoya/codex-with-chatgpt&type=date&legend=top-left" />
- </picture>
-</a>
+Planned and deferred directions (multi-model / multi-site support, per-project write policy) are recorded in [docs/roadmap.md](docs/roadmap.md).
+
+## Credits
+
+- [XiaoDuoYa/codex-with-chatgpt](https://github.com/XiaoDuoYa/codex-with-chatgpt) — the original project and the whole idea of using ChatGPT as the planning brain over a read-only MCP bridge.
+- [FinalHope487/codex-with-chatgpt](https://github.com/FinalHope487/codex-with-chatgpt) — the multi-project Hub edition this codebase continues from.

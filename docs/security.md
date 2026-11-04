@@ -35,7 +35,7 @@
 | Cross-project read (hub) | Only registered projects are reachable; names/ids are matched against the allowlist (a filesystem path is not a valid reference); `..`, absolute paths and symlinks are still contained to the chosen project; per-project sensitive-file rules and `.c2cignore` apply; the registry is re-read on every call so `workspace remove` takes effect immediately |
 | Over-broad registration | `c2c workspace add` refuses drive roots, your home directory and its parents, and C2C's own state directory (it holds tokens) |
 | Log credential leakage | Logger redacts token prefixes, bearer headers, token-like parameters, and pairing-code-shaped strings before writing |
-| Execution output leak | Codex may nominate test/build/lint logs; a local sanitizer redacts tokens, pairing-code-shaped strings and home paths, truncates size, and refuses private-key blocks entirely. Restricted items are listed without a body. ChatGPT still cannot run commands. |
+| Execution output leak | the agent may nominate test/build/lint logs; a local sanitizer redacts tokens, pairing-code-shaped strings and home paths, truncates size, and refuses private-key blocks entirely. Restricted items are listed without a body. ChatGPT still cannot run commands. |
 | Generated media handoff | ChatGPT's connector remains read-only. The local executor explicitly imports the original browser download into a new workspace-relative path; signatures, size, containment and SVG active-content checks are enforced, and existing files are never overwritten. |
 | Checkpoint / resume dump | Session checkpoints store short protocol fields only (capped). Resume uses the existing chat or HANDOFF — no new protocol state, no log paste, no re-pairing. |
 
@@ -49,7 +49,7 @@ Access tokens: 1 hour. Refresh tokens: 30 days, rotated. All tokens bound to
 ## Storage
 
 State lives under the OS-convention app dir
-(`~/Library/Application Support/codex-with-chatgpt` on macOS), directories 0700,
+(`~/Library/Application Support/agent-with-chatgpt` on macOS; an existing `claude-with-chatgpt` or `codex-with-chatgpt` folder from an earlier edition keeps being used; `c2c state-dir` prints the one in use), directories 0700,
 files 0600. Named-hostname preference and tunnel metadata live there too
 (`tunnels/<workspaceId>.json`) — never in the project. Only SHA-256 hashes of
 tokens are persisted — a stolen state file does not yield usable bearer tokens.

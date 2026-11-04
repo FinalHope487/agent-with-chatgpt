@@ -6,7 +6,14 @@ export const CHATGPT_PLUGINS_URL = "https://chatgpt.com/plugins";
 /** The create form has no deep link any more: open the hub, then 新增 → 新增自訂 MCP 伺服器. */
 export const CHATGPT_CREATE_CONNECTOR_URL = "https://chatgpt.com/plugins";
 
-export const DEFAULT_CONNECTOR_NAME = "Codex with ChatGPT";
+/** Title for connectors created from now on. */
+export const DEFAULT_CONNECTOR_NAME = "Agent with ChatGPT";
+/**
+ * Title of connectors created before names were stored per workspace. Those
+ * predate the merged product and were always called this, so keep it as is:
+ * a different title would point the Skill at a connector that does not exist.
+ */
+export const LEGACY_CONNECTOR_NAME = "Codex with ChatGPT";
 
 export interface LastEndpoint {
   workspaceId: string;
@@ -63,6 +70,7 @@ export function sanitizeConnectorLabel(name: string, workspaceId: string): strin
  * Same workspace keeps one connector title forever.
  * A workspace already recorded without a title stays on the original
  * "Codex with ChatGPT" name. A new workspace gets a distinct title.
+ * A title that was stored is always returned unchanged, whatever its text.
  */
 export function connectorNameFor(opts: {
   workspaceName: string;
@@ -71,7 +79,7 @@ export function connectorNameFor(opts: {
   hadEndpointBefore: boolean;
 }): string {
   if (opts.previousName?.trim()) return opts.previousName.trim();
-  if (opts.hadEndpointBefore) return DEFAULT_CONNECTOR_NAME;
+  if (opts.hadEndpointBefore) return LEGACY_CONNECTOR_NAME;
   return `${DEFAULT_CONNECTOR_NAME} · ${sanitizeConnectorLabel(opts.workspaceName, opts.workspaceId)}`;
 }
 
