@@ -59,13 +59,17 @@ STATE: INIT
 TASK_ID: c2c_f81a
 ITERATION: 0
 WORKSPACE: my-app
+ASKING_MODEL: claude-sonnet-5-5
 
 GOAL:
 Implement dark mode.
 
 INSTRUCTION:
 Inspect the connected workspace through Agent with ChatGPT MCP.
-Create an implementation plan for Agent.
+Produce a C2C PLAN message with GOAL, ACTIONS, TESTS, SUCCESS_CRITERIA, and RATIONALE.
+For each file, specify what to change, how to change it (an exact edit or precise steps leaving no design decision to the agent), and one sentence explaining why. Give the path and current signatures for existing functions/methods; for documents and config files, use section headings; for new files, give the path and contents. Say N/A where nothing applies.
+TESTS and SUCCESS_CRITERIA may say "not applicable" with a reason.
+Use ASKING_MODEL as a hint when deciding how much detail to provide. ChatGPT decides the output form and depth, not the asking agent.
 ```
 
 ### PLAN (ChatGPT → Agent)

@@ -630,13 +630,17 @@ STATE: INIT
 TASK_ID: c2c_f81a
 ITERATION: 0
 WORKSPACE: <name from c2c workspace add>
+ASKING_MODEL: <your model id, or unknown>
 
 GOAL:
 <user's goal, one paragraph>
 
 INSTRUCTION:
 Inspect the connected workspace through the Codex with ChatGPT MCP connector.
-Produce a C2C PLAN message.
+Produce a C2C PLAN message with GOAL, ACTIONS, TESTS, SUCCESS_CRITERIA, and RATIONALE.
+For each file, specify what to change, how to change it (an exact edit or precise steps leaving no design decision to the agent), and one sentence explaining why. Give the path and current signatures for existing functions/methods; for documents and config files, use section headings; for new files, give the path and contents. Say N/A where nothing applies.
+TESTS and SUCCESS_CRITERIA may say "not applicable" with a reason.
+Use ASKING_MODEL as a hint when deciding how much detail to provide. ChatGPT decides the output form and depth, not the asking agent.
 ```
 
    Confirm the INIT message is visibly in that ChatGPT conversation (one cheap
@@ -648,10 +652,18 @@ Produce a C2C PLAN message.
 3. Wait for ChatGPT's `STATE: PLAN` reply (**In-app browser** §8 — short DOM
    checks, same tab; do not treat a 5-minute browser timeout as failure).
    Read GOAL/ACTIONS/TESTS/SUCCESS_CRITERIA.
-   A good PLAN also carries RATIONALE and concrete natural-language edit
-   suggestions (which file, what to change, why). If the reply is a bare
-   one-liner with no rationale or file-level guidance, ask once:
-   "Please expand the plan with rationale and concrete per-file suggestions."
+   **PLAN acceptance bar.** For every file to change, the PLAN must give the path, the current signatures of existing functions/methods to touch (section headings for documents/config files; path and contents for new files; N/A where nothing applies), and either an exact edit (before/after snippet or full new function body) OR precise steps that leave the agent no design to invent. A literal snippet for every file is not required. A missing per-file why is not grounds for rejection or re-asking. TESTS and SUCCESS_CRITERIA may say "not applicable" with a reason. Nothing more is required.
+
+   Before editing, check each named path and applicable anchor against the real file. If an anchor does not match, send ChatGPT only the minimal evidence: path, location and actual lines, within the 1 KB message limit. ChatGPT re-reads the remaining context through MCP. Do not guess.
+
+   If the PLAN is below the bar, resolve the missing items before executing: ask again, naming exactly what is missing, unless a progress rule below permits filling it yourself. There is no fixed number of re-asks; judge progress:
+   - A missing path, signature, section heading or anchor that one small targeted read of the real file settles without any design decision: read it, fill it in, proceed.
+   - A reply that adds none of the missing items (the same gap again, or only more prose): do not ask for a whole new PLAN. Ask once more only for the missing item, or fill it yourself if the line above applies.
+   - ChatGPT says it cannot see the code: read the relevant local lines; if they settle it, proceed. Otherwise send the smallest excerpt needed, within the 1 KB limit.
+   - The missing item is how to make the edit (neither an exact edit nor precise steps), and it needs design judgement, tracing across several functions, or guessing: stop re-asking. Design that edit yourself, keep it minimal, and say in EXECUTED that you did, so REVIEW checks it.
+   - The PLAN contradicts itself about what to change: ask which. Never pick silently.
+   - Facts remain unresolved after targeted reads and re-asks (for example, a path keeps mismatching): stop and report to the user where you are stuck. Do not send BLOCKED yourself.
+   The loop's iteration limit still applies.
    Then:
    `c2c session set -w <ws> --protocol-state PLAN_RECEIVED --waiting-for none --next-step "execute PLAN"`
 4. Execute the plan yourself with your own harness (your tools, your judgment;

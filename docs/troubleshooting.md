@@ -118,7 +118,7 @@ If cloudflared is installed in a custom location that is not on `PATH`, set
 ### Every new agent chat “repairs” the connection / cannot write logs
 The C2C state directory lives outside the project (macOS:
 `~/Library/Application Support/agent-with-chatgpt`; Windows:
-`%LOCALAPPDATA%gent-with-chatgpt`; an existing `claude-with-chatgpt` or
+`%LOCALAPPDATA%\agent-with-chatgpt`; an existing `claude-with-chatgpt` or
 `codex-with-chatgpt` folder is kept, see `c2c state-dir --json`). The agent's
 default sandbox may not be able to write there, so each new chat looks like a
 health-check failure. Claude Code: allow that directory in its sandbox/permissions.
