@@ -1,215 +1,124 @@
 # Agent with ChatGPT
 
-[English](README.md) | **简体中文**
+**ChatGPT 订阅额度大量闲置，编码 Agent 的 Token 却在告急。**
 
-> 用你已付费的 ChatGPT Plus/Pro 网页版，为你的编码 Agent（**Claude Code** 或 **Codex**）做规划与代码审查，无需 API Key。一个共享的 MCP 连接器（Cloudflare Tunnel、OAuth、只读）服务你本机所有项目。
+你已经为 ChatGPT Plus 或 Pro 付了费，网页版额度大多用不完；而编码 Agent（Codex）却在消耗紧张的 Token 做规划、推理和代码审查。
 
-> [!IMPORTANT]
-> **Agent with ChatGPT 是一个独立项目，派生自 [XiaoDuoYa/codex-with-chatgpt](https://github.com/XiaoDuoYa/codex-with-chatgpt)（MIT），经由其多项目「Hub 版」分支 [FinalHope487/codex-with-chatgpt](https://github.com/FinalHope487/codex-with-chatgpt) 与 Claude Code 移植版而来。**它把这些版本合并为同一份代码、同一个 Skill，同时服务两种 Agent。本项目不是原版，也与原作者、OpenAI、Anthropic 无隶属或背书关系。原版版权与许可声明保留在 [LICENSE](LICENSE)。
->
-> **改了什么：** 一个共享的 *hub* 连接器服务多个项目。只建一条隧道、一个 ChatGPT 连接器，再用 `c2c workspace add` 登记文件夹。原版是每个项目一条隧道 + 一个连接器。
->
-> | 相比原版的优势 | 缺点 / 取舍 |
-> |---|---|
-> | 所有项目共用一个连接器、一条隧道、一个域名，不必逐项目配置与配对 | **隔离较弱：** 一次配对即可读取*所有*已登记项目，而非单一项目 |
-> | **只登录一次，不是每个项目登录一次。** 原版每换一个项目就要手动登录一次（新建 ChatGPT 连接器并配对）。本版为 hub 维护一份持久化登录状态，换项目不必再登录，可省下大量时间。（Quick Tunnel 每次重启网址都会变，两个版本都得重新配对。） | |
-> | `c2c workspace add/remove` 增删项目，登记表每次调用都重新读取，无需重启 | **单点故障：** hub 桥接或隧道挂了，所有项目都读不到 |
-> | 每次读取都绑定 workspace id，Skill 的 Workspace 检查比对 id，聊天不会悄悄读到别的项目  | |
-> | hub 有独立默认域名（`c2c-hub-<id>`），同一域名下两个 hub 不会冲突  | |
-> | 记住默认固定域名 zone，新建设置更省事  | |
->
-> **域名限制（选择连接方式前请先看）：**
-> - 「持久、免重复登录」需要**固定域名**：你自己拥有、DNS 托管在 Cloudflare 的域名（用 `c2c prefs set --default-zone <域名>` 设置一次）。没有的话只能用 Quick Tunnel，网址随机且每次重启都会变，必须重新建连接器并配对，和原版一样。
-> - hub 使用单一域名 `c2c-hub-<id>.<你的域名>`：只能是 zone 正下方的一层子域名（更深层级不在 Cloudflare 免费证书覆盖范围内）。
-> - 若该域名在 DNS 里已存在，已有记录不会被覆盖且不会报错，该名字可能仍指向别的隧道；同一 zone 上的第二个 hub 请用 `--hostname` 取不同名字。
-> - 需要 Cloudflare 账号（免费版即可）与 `cloudflared`；`cloudflared tunnel login` 是一次性的交互步骤。
->
-> 单项目模式仍可照常使用（`c2c setup -w <project>`）。Hub 细节见 [Hub 模式](README.md#hub-mode-one-connector-for-every-project) 与 `docs/security.md`。请从 [FinalHope487/codex-with-chatgpt](https://github.com/FinalHope487/codex-with-chatgpt) 安装本版本；想要原版的单项目行为，请使用上游仓库。
+**Agent with ChatGPT 把"思考"交给网页版 ChatGPT，Codex 只负责执行。**
 
-> ChatGPT 负责思考，Agent 负责干活。
+- **一段提示词完成安装。** 把一小段话贴给 Agent，安装和配置它自己搞定。
+- **为 Codex 而做，也可外接 Claude Code。** 同一套安装同时服务两种 Agent。
+- **无需 API Key。** 使用你的 ChatGPT 网页订阅，受 ChatGPT 正常使用额度限制。
+- **一次配置，所有项目共用。** 不必为每个仓库新建连接器。
+- **独立审查。** ChatGPT 通过只读 MCP 连接器读取工作区和真实 Git Diff，再检查 Agent 的成果。
+- **更新省心。** Skill 会自己检查新版本，也可以用一段短提示词随时更新。
 
-## 解决什么问题
+[English](README.md) · [故障排查](docs/troubleshooting.md) · [安全说明](docs/security.md)
 
-ChatGPT 付费订阅的网页版额度大量闲置，Codex 却在消耗紧张的 API 额度做
-规划和 Review。本项目把"思考"交给你已付费的网页版 ChatGPT，Codex 只负责
-执行。不用 API Key、不搞逆向代理——官方网页 + 只读 MCP 桥接。
+## 安装：贴一段话就行
 
-## 这是什么
+把下面这段贴给 **Codex**（或 Claude Code）。两者通用：Agent 会在第 1 步自行判断自己是谁。
 
-把 ChatGPT 网页版变成 Codex 编码会话的"规划与审查大脑"，而执行权完全保留在
-Codex 手里。你的仓库永远不会被上传——ChatGPT 通过一条安全的、OAuth 保护的
-**只读** MCP 连接，按需读取当前工作区里它真正需要的那几行代码。
-
-## 一段话安装（纯小白专用）
-
-不懂 git、Node、终端？完全不需要懂。把下面这段话原样复制给你的编码
-Agent（Codex），然后去倒杯咖啡：
+不需要懂 Git、Node.js、MCP 或 OAuth，技术步骤都由 Agent 完成。
 
 ```text
-请帮我完整安装并配置 Codex with ChatGPT，全程自动，我是不懂技术的小白，
-所有事情你自己做：
+请在这台机器上安装 "Agent with ChatGPT"。所有步骤都由你亲自完成，按顺序执行，不得跳过。
 
-1. 环境自检：需要 git 和 Node.js ≥ 20，缺什么就自动安装
-  （macOS 用 Homebrew，Windows 用 winget），同时安装 cloudflared。
-2. 下载：把 https://github.com/FinalHope487/codex-with-chatgpt 克隆到
-   ~/codex-with-chatgpt（已存在就 git pull 更新）。
-3. 构建：在该目录里执行 corepack pnpm install 和 corepack pnpm build。
-4. 安装 Skill：先确定 Codex home：如果设置了非空的 CODEX_HOME 就使用它，
-   否则使用 ~/.codex（Windows 默认为 %USERPROFILE%\.codex）。把仓库里的
-   skill/SKILL.md 复制到 <codex-home>/skills/codex-with-chatgpt/SKILL.md，
-   并把文件中 "The codex-with-chatgpt checkout lives at:" 那一行的路径改成实际克隆路径。
-5. 首次配置：按 SKILL.md 里的 first-time setup 流程执行
-  （运行 c2c setup，用内置浏览器打开 ChatGPT 配置连接器并输入配对码）。
-   全程只用内置浏览器，禁止打开任何第三方浏览器。
-6. 只有遇到需要我登录（ChatGPT / Cloudflare）、验证码或两步验证时才叫我，
-   而且一次只告诉我一个动作。
-7. 完成后给我看 ✓ 清单，并确认文件读取测试通过。我不懂 MCP、OAuth、
-   Tunnel、端口这些词，不要向我解释；出了问题先自己修。
+1. 先判断你自己是谁。如果你是 Codex：AGENT=codex，AGENT_HOME 为环境变量 CODEX_HOME（已设置且非空时），否则为 ~/.codex。如果你是 Claude Code：AGENT=claude，AGENT_HOME 为 CLAUDE_CONFIG_DIR（已设置且非空时），否则为 ~/.claude。"~" 指我的用户主目录。
+2. 确认已安装 git、Node.js 20 或更新版本、corepack（"corepack --version" 必须能运行）和 cloudflared，缺什么就自己装（macOS 用 brew；Windows 用 winget，cloudflared 的包名是 Cloudflare.cloudflared；Linux 用系统包管理器）。只有需要管理员权限时才问我。
+3. 把 https://github.com/FinalHope487/agent-with-chatgpt 克隆到 ~/agent-with-chatgpt。如果该文件夹已存在，先确认它就是这个仓库，并执行 "git status --short"。如果工作区干净，执行 "git pull --ff-only"。如果有本地修改，或者它是别的仓库，就停下来告诉我原因。不得覆盖或丢弃任何已有文件。
+4. 在该文件夹里依次执行 "corepack pnpm install" 和 "corepack pnpm build"。任何一步失败，就停下来把错误给我看。
+5. 把整个 skill/agents-with-chatgpt/ 文件夹复制到 AGENT_HOME/skills/agents-with-chatgpt/（已有旧版就覆盖）。然后在复制后的文件夹里打开属于你的 reference 文件：你是 Codex 就打开 references/codex-with-chatgpt.md，你是 Claude Code 就打开 references/claude-with-chatgpt.md。把其中的 <ACTUAL_CHECKOUT_PATH> 替换为克隆文件夹的绝对路径。
+6. 阅读 AGENT_HOME/skills/agents-with-chatgpt/SKILL.md，再阅读第 5 步的那个 reference 文件，针对我当前的项目，严格按其中的 "Workflow: first-time setup" 执行。使用唯一共享的 hub 连接，不要为这个项目单独创建连接器。
+7. 只有你自己做不到的事才问我：登录 ChatGPT 或 Cloudflare、验证码、二次验证、授权确认，或配置流程要求我做的选择。每次只给我一个操作。没有亲自确认过的浏览器步骤，不得说已经完成。
+8. 最后给出下面的检查清单，每行写 PASS 或 FAIL：构建成功、Skill 已安装、ChatGPT 已连接、文件读取测试。文件读取测试要写下 "workspace add" 返回的 workspaceId，以及 ChatGPT 读取我项目的一个顶层文件后通过 workspace_info 返回的 workspaceId，两者完全一致才算 PASS。只要有一行 FAIL，就说明安装未完成并说明原因。
 ```
 
-**更新**：Skill 每天自动检查一次 GitHub，有新版本会自动更新并继续任务，
-无需任何操作；也可以随时对 Codex 说"更新 Codex with ChatGPT"。
+安装就这些。之后对 Agent 说：
 
-## 安装 → 配置 → 使用（手动版）
+> 使用 Codex with ChatGPT 完成 `<你的任务>`。
 
-设 `<codex-home>` 为：如果 `CODEX_HOME` 已设置且非空，则使用 `CODEX_HOME`；
-否则使用 `~/.codex`（Windows 上默认为 `%USERPROFILE%\.codex`）。
+（Claude Code 则说"使用 Claude with ChatGPT 完成 …"。这些说法就是已安装的 Skill 会响应的触发语。）
 
-1. 安装 Codex Skill：把 `skill/` 复制到 `<codex-home>/skills/codex-with-chatgpt/`。
-2. 对 Codex 说：**"使用 Codex with ChatGPT 完成首次配置。"**
-3. 之后正常使用：**"使用 Codex with ChatGPT，帮我实现 XXX。"**
+首次配置通常需要你登录 ChatGPT 并批准连接器。Quick Tunnel 不需要域名，也不需要 Cloudflare 账号；固定域名是可选的（见下文）。
 
-> **安装范围：** 本项目不会发布或安装 Codex 网页版 GPT、启动器或模型目录条目。
-> 安装内容是构建本仓库、把 `skill/SKILL.md` 安装为 Codex Skill，然后运行
-> `c2c setup` 配置 ChatGPT 连接器。网页版 GPT 或模型目录的问题请先查看
-> [故障排查](docs/troubleshooting.md)。
+## 它是怎么工作的
 
-说明书到此结束。你不需要知道 MCP、OAuth、Tunnel、端口、localhost 是什么——
-Codex 会自动完成所有配置，你只会看到：
-
-```
-Codex with ChatGPT
-
-✓ 当前项目已识别
-✓ Workspace Bridge 已启动
-✓ 安全连接已建立
-✓ ChatGPT 已连接
-✓ 文件读取测试通过
-
-Ready.
+```text
+你描述一个任务
+        |
+        v
+ChatGPT（网页版）      通过只读 MCP 连接器做规划
+        |
+        v
+Codex / Claude Code   修改文件、执行命令、运行测试
+        |
+        v
+ChatGPT（网页版）      独立检查真实的 Git Diff
+        |
+        v
+完成，或继续做针对性的修正
 ```
 
-唯一可能需要你动手的步骤：登录 ChatGPT（如果要用固定域名，再登录一次 Cloudflare）。**新仓库**还会请你在 ChatGPT 里建一次项目（合集）：名字用仓库名，记忆选「仅限项目记忆」。侧栏如果没有「项目」，把鼠标放在「聊天」上，点右边三个点，选「按项目整理」。之后对话都从合集页开，不用回首页。已经在用的仓库默认还是原来的一条长对话，除非你说要改成 Project。
+ChatGPT 负责思考和审查，**Agent 始终全权负责执行**。双方只交换很短的结构化消息，ChatGPT 自己从工作区按需读取资料，所以不会把文件内容、Diff 或日志贴进聊天。
 
-### 可选的固定域名
+这样可以减少 Agent 原本要做的规划和审查工作，但不会让 Agent 的 Token 消耗归零，也不保证固定的节省比例。
 
-默认公网地址是临时的，桥重启后会变。Codex 会删掉这个项目的 ChatGPT 插件再按新地址加回去。
+## 一次配置，多个项目
 
-如果你有 Cloudflare 账号，并且域名已经加在 Cloudflare 上，首次配置时（老用户则在下一次编码时问一次）会问你要不要用固定域名，例如 `c2c-<项目>.你的域名`。选是的话，浏览器里授权一次 Cloudflare 即可。之后重启一般不用再改插件。没有账号、不想用、登录失败：继续用临时地址，功能一样，只是修复更慢。
+默认是 **hub 模式**：整台机器只有一个本地 Bridge、一个公网地址和一个 ChatGPT 连接器。每个项目第一次使用时注册到 hub 即可：
 
-凭证放在系统目录，不进项目。
-
-## 工作原理
-
-```
-             ┌───────────────────────────┐
-             │      ChatGPT 网页版       │
-             │   推理 / 规划 / 审查      │
-             └──────────┬──────────▲─────┘
-                        │          │
-               MCP      │          │ Computer Use
-              数据面    │          │ 控制面（消息 < 1 KB）
-                        ▼          │
-             ┌─────────────────────┐
-             │      C2C Bridge     │   仅监听本机回环地址
-             │  只读 MCP           │   OAuth 2.1 + 一次性配对码
-             │  OAuth + 配对       │   Cloudflare Quick Tunnel
-             │  Tunnel 管理        │
-             └──────────┬──────────┘
-                        │  只读
-                        ▼
-             ┌─────────────────────┐          ┌─────────────────────┐
-             │     本地工作区      │◀─────────│    Codex Harness    │
-             └─────────────────────┘ 编辑/git │  Shell / 测试 / 修复 │
-                                              └─────────────────────┘
+```bash
+c2c workspace add -w <项目路径> --json
+c2c doctor -w hub --json
 ```
 
-- **控制面（Computer Use）**：Codex 与 ChatGPT 之间只交换极小的结构化 `[C2C]`
-  状态消息——`INIT → PLAN → EXECUTED → REVIEW → DONE`。绝不粘贴 diff、日志
-  或文件内容。
-- **数据面（MCP）**：ChatGPT 缺什么自己拉什么，共 10 个只读工具：
-  `workspace_info`、`list_directory`、`read_file`、`search_workspace`、
-  `git_status`、`git_diff`、`test_status`、`execution_summary`、
-  `execution_output`、`read_image`。
-- **独立审查**：Codex 执行完毕后，ChatGPT 通过 MCP 亲自检查真实的 git diff
-  和测试记录——绝不因为 Codex 说"测试全过"就直接相信。
+`c2c` 是本仓库的命令行工具。没有全局命令时用 `node "<checkout>/bin/c2c.js" <命令>`。这些都由你的 Agent 代劳。
 
-### 生成媒体交接
+**连接方式。** Cloudflare Quick Tunnel 不需要域名，但重启后地址会变，需要重建 ChatGPT 连接器。如果你有 DNS 托管在 Cloudflare 的域名，可以获得固定地址、减少修复操作（只需设置一次：`c2c prefs set --default-zone <域名>`）。固定域名不是必需的。
 
-连接器仍然只读：`read_image` 可以查看工作区中的受支持图片，但不能写文件。
-通过可见的 ChatGPT 页面下载图片或视频原件后，本地执行端可以运行
-`c2c asset import -w <workspace> --from <download> --to <new-path>` 安全导入。
-导入过程限制在工作区内，会验证签名和大小、拒绝活动 SVG，并且绝不覆盖现有文件。
+## 更新
 
-## 安全模型（简版）
+已安装的 Skill 每次被使用时，大约每天会做一次带缓存的更新检查。发现新版本时，Agent 会先更新自己，再继续你的任务。它不是后台服务，只有使用 Skill 时才会检查。
 
-- **从构造上只读**：服务端根本不存在写文件/删除/Shell/提交类工具，任何提示
-  注入都无法启用它们。
-- **一个工作区 = 一道边界**：每个令牌绑定单一工作区；路径校验基于规范化
-  realpath（symlink、`../`、绝对路径逃逸全部被拦截并有测试覆盖）。
-- **敏感文件永不外泄**：`.env*`、密钥、SSH、各类凭据默认拒绝
-  （`.env.example` 放行）；`.c2cignore` 可追加自定义规则。
-- **知道 URL 不等于有权限**：公网 MCP 端点强制 OAuth 2.1（PKCE S256、动态
-  客户端注册、refresh token 轮换）。无令牌：401；令牌属于别的工作区：403。
-- **模型永远接触不到长期凭据**：唯一会出现在浏览器里的秘密是一次性配对码
-  （5 分钟有效、限 5 次尝试、限速、用后即毁）。
+想马上更新，贴这一段：
 
-完整威胁模型：[docs/security.md](docs/security.md)
+```text
+请更新 "Agent with ChatGPT"。按顺序执行以下步骤。
+
+1. 先判断你自己是谁。Codex：AGENT_HOME 为环境变量 CODEX_HOME（已设置且非空时），否则为 ~/.codex，你的 reference 是 references/codex-with-chatgpt.md。Claude Code：AGENT_HOME 为 CLAUDE_CONFIG_DIR（已设置且非空时），否则为 ~/.claude，你的 reference 是 references/claude-with-chatgpt.md。
+2. 阅读 AGENT_HOME/skills/agents-with-chatgpt/SKILL.md 和该文件夹里属于你的 reference 文件。reference 中 "checkout lives at:" 那一行给出仓库文件夹（checkout），不要再克隆第二份。
+3. 在 checkout 里执行 "git status --short"。如果有本地修改，要保留它们。如果无法安全地保留并恢复，就停下来告诉我。
+4. 严格按 reference 里的 "Workflow: update" 执行。如果用了 "git stash"，之后必须执行 "git stash pop"，并再次执行 "git status --short" 确认，才能说成功。绝不能重置或清除我的修改。
+5. 执行：node "<checkout>/bin/c2c.js" update-check --force --json。告诉我版本号，并对本次更新报告 PASS 或 FAIL，同时列出没有完成的步骤。
+```
+
+如果出现异常，先更新，再看[故障排查](docs/troubleshooting.md)。
+
+## 安全与限制
+
+- **只读。** ChatGPT 只能读取允许访问的工作区内容，服务端不提供文件修改或 Shell 工具。
+- **由你的 Agent 执行。** 修改、命令、测试和提交都在本地完成。
+- **需要授权。** 公网连接需要 OAuth 和一次性配对码，令牌只以哈希形式保存。
+- **白名单。** 只有已注册的项目可以被访问。常见的密钥文件默认被屏蔽，还可以用 `.c2cignore` 增加排除规则。
+- **共享边界。** 一个 hub 连接可以读取**所有**已注册项目。不想通过它被读取的仓库，不要注册。
+- **登录仍需你来做。** ChatGPT 登录、Cloudflare 登录（仅固定域名时需要）、验证码和二次验证由你完成。你需要一个支持自定义 MCP 连接器的 ChatGPT 方案，其使用额度限制依然适用。
+
+详情：[安全说明](docs/security.md) · [架构](docs/architecture.md) · [协议](docs/protocol.md) · [路线图](docs/roadmap.md)
 
 ## 开发者
 
+需要 Node.js 20+、Git、Corepack（pnpm），公网连接还需要 cloudflared。
+
 ```bash
-pnpm install
-pnpm build          # 产出 dist/，暴露 c2c 命令
-pnpm test           # vitest：150 个测试（路径安全、OAuth、配对、MCP 端到端）
-
-c2c setup           # 一条命令：Bridge + 隧道 + 配对码
-c2c sandbox-allow   # 把本地设置目录加入 Codex 沙箱白名单（macOS / Windows）
-c2c status / doctor / pair / unpair / logs / stop
+corepack pnpm install
+corepack pnpm build
+corepack pnpm test
+corepack pnpm typecheck
 ```
 
-环境要求：Node.js >= 20、git；公网连接需要 `cloudflared`
-（自动检测，Skill 会替你安装）。如果 QUIC 被拦截，设置
-`C2C_TUNNEL_PROTOCOL=http2` 后重启 Bridge。
+非官方社区项目，与 OpenAI、Anthropic 无隶属关系，也未获得其背书。
 
-文档：[架构](docs/architecture.md) · [协议](docs/protocol.md) ·
-[安全](docs/security.md) · [故障排查](docs/troubleshooting.md)
+## 致谢
 
-## 目录结构
-
-```
-src/
-  bridge/     本机回环 HTTP 服务、端口自动恢复、管理 API
-  mcp/        9 个只读工具、无状态 Streamable HTTP
-  auth/       OAuth 2.1（PKCE、动态注册、refresh 轮换、吊销）
-  pairing/    一次性配对码（CSPRNG、TTL、限速）
-  workspace/  路径收敛、敏感文件策略、搜索、git
-  tunnel/     TunnelProvider 抽象 + Cloudflare Quick Tunnel
-  execution/  审查闭环所需的执行记录
-  process/    守护进程生命周期
-  cli/        c2c 命令行
-skill/        Codex Skill（真正的 UX 层）
-tests/        单元 + 集成测试
-docs/         架构 / 协议 / 安全 / 故障排查
-```
-
-## 状态与声明
-
-V1。已端到端验证：Bridge、OAuth + 配对、公网隧道、ChatGPT 连接器配置、
-零操作首次配置体验。
-
-**非官方社区项目，与 OpenAI 无关联，未获其背书。**
-
-## 许可证
-
-[MIT](LICENSE)
+派生自 [XiaoDuoYa/codex-with-chatgpt](https://github.com/XiaoDuoYa/codex-with-chatgpt) 及 [FinalHope487](https://github.com/FinalHope487/codex-with-chatgpt) 的多项目 Hub 版。[MIT](LICENSE)。
