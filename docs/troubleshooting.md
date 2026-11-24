@@ -232,7 +232,7 @@ values and what to do:
 | Code | Meaning and response |
 | --- | --- |
 | `INSUFFICIENT_SCOPE` | The token has no `workspace.write` (older tokens never had it), or the call was unauthenticated. Re-authorize only if direct writing is wanted |
-| `WRITE_DISABLED` | The project's `.c2c.json` has `allowWrite` set to anything but `true`. Respect it; change it locally, with the user's approval |
+| `WRITE_DISABLED` | The project's `.c2c.json` has `allowWrite` set to anything but `true`. Respect it; change it locally, with the user's approval. A single-project bridge reads `.c2c.json` at startup, so restart it for a change to apply |
 | `WRITE_PROTECTED_PATH` | `.git`, `.gitmodules`, `.c2c.json`, `.c2cignore` and `.c2c/` are intentionally off limits. Do not work around it |
 | `ACCESS_DENIED_SENSITIVE_FILE` | A sensitive-file pattern or `.c2cignore` matches the path |
 | `PATH_OUTSIDE_WORKSPACE`, `INVALID_PATH` | The path escapes the workspace or uses a refused spelling (on Windows: `:`, trailing dot or space, device names) |
