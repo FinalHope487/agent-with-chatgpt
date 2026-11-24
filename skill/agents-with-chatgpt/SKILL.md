@@ -34,10 +34,13 @@ routine small tasks stay with you as specified below.
 ## When to bring in ChatGPT
 
 Within that default, you decide by task scope: when to call ChatGPT, whether to open a new ChatGPT
-chat or continue one, and what result to ask for. ChatGPT is a read-only
-reviewer. It never edits files or runs commands; you do. When you involve ChatGPT
-in a task that mixes read-only and implementation work, it takes only the
-read-only part (planning, investigation, review); you keep every edit and command.
+chat or continue one, and what result to ask for. The MCP connector supports scoped
+file mutations, but within this Skill's workflow ChatGPT works as a read-only planner
+and reviewer. You keep ownership of every file change, command, test and commit; do
+not delegate execution through the MCP write tools. Their availability does not change
+the C2C execution boundary. When you involve ChatGPT in a task that mixes read-only
+and implementation work, it takes only the read-only part (planning, investigation,
+review); you keep every edit and command.
 Explicit user requests and the ChatGPT-loop workflow in your reference document
 take precedence over the defaults below.
 

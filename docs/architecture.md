@@ -11,13 +11,13 @@
                         ▼          │
              ┌─────────────────────┐
              │      C2C Bridge     │
-             │  MCP Server (RO)    │
+             │  MCP Server         │
              │  OAuth AS + PRM     │
              │  Pairing Manager    │
              │  Tunnel Manager     │
              │  Admin API (local)  │
              └──────────┬──────────┘
-                        │  read-only
+                        │  read / scoped write
                         ▼
              ┌─────────────────────┐
              │   Local Workspace   │
@@ -33,18 +33,23 @@
 - **ChatGPT thinks. Your agent works (Claude Code or Codex).** The bridge never re-implements a coding harness.
 - **Computer Use = control plane**: tiny `[C2C]` state messages (< 1 KB).
 - **MCP = data plane**: ChatGPT pulls files/diffs/search results itself.
-- **Read-only by design**: no write/exec tools exist in V1 at all.
-- **Workspace is the security boundary**: one bridge = one workspace = one token audience.
+- **Capability and policy are separate**: the server offers scoped file mutations
+  (five tools, `workspace.write` granted by default when the client requests no explicit scopes, per-project `allowWrite` switch);
+  it has no shell, test runner or git-mutation tool. The standard C2C loop still
+  reserves every edit, command, test and commit for the agent.
+- **Workspace is the security boundary**: in single-project mode one bridge = one
+  workspace = one token audience; in hub mode one bridge serves an allowlist of
+  workspaces and every call is resolved and confined to the chosen one.
 
 ## Components (src/)
 
 | Module | Responsibility |
 | --- | --- |
 | `bridge/` | Express app assembly, loopback-only listener, port fallback, runtime state, admin API |
-| `mcp/` | McpServer with 10 read-only tools, including bounded image reads; stateless Streamable HTTP transport (fresh server per request, JSON responses) |
+| `mcp/` | McpServer with 10 read, search, git and execution-inspection tools (including bounded image reads) plus 5 file-mutation tools; stateless Streamable HTTP transport (fresh server per request, JSON responses) |
 | `auth/` | OAuth 2.1 authorization server: discovery metadata (RFC 8414 + Protected Resource Metadata), dynamic client registration (RFC 7591), authorization-code + PKCE (S256 only), refresh rotation, revocation (RFC 7009). Opaque tokens stored as SHA-256 hashes |
 | `pairing/` | PairingCode lifecycle: CSPRNG generation, TTL, attempt limits, IP rate limit, one-time use |
-| `workspace/` | Canonical-path containment (realpath of deepest existing ancestor), sensitive-file policy, `.c2cignore`, paginated read/list, bounded image reads, ripgrep search with Node fallback, git status/diff with pagination |
+| `workspace/` | Canonical-path containment (realpath of deepest existing ancestor), sensitive-file policy, `.c2cignore`, paginated read/list, bounded image reads, ripgrep search with Node fallback, git status/diff with pagination, `mutation.ts` (file creation and SHA-256-guarded existing-file mutations, write-protected paths) |
 | `tunnel/` | `TunnelProvider` interface + Cloudflare Quick and workspace-configured Named Tunnel implementations; business logic is vendor-agnostic |
 | `execution/` | JSONL execution records plus optional sanitized command output (`execution_output`) |
 | `process/` | Daemon spawn/reuse, health probing, graceful shutdown |
@@ -55,7 +60,13 @@
 
 **MCP call**: ChatGPT → tunnel (https) → bridge `/mcp` → bearer middleware
 (401/403) → stateless StreamableHTTP transport → tool handler → workspace layer
-(path containment → ignore rules → pagination) → JSON result.
+(path containment → ignore rules → pagination) → JSON result. Write tools add the common checks:
+scope check (`workspace.write`; never for an unauthenticated caller) → target
+workspace resolution → `allowWrite` check → path containment and write-protected path
+checks. Then per operation: `create_file` creates exclusively, with no existing-file
+hash; `write_file`, `edit_file` and `append_file` validate `expected_sha256`, replace
+through a temporary file and re-check the hash; `delete_file` validates
+`expected_sha256`, then unlinks.
 
 **Authorization**: 401 with `WWW-Authenticate: resource_metadata=…` →
 `/.well-known/oauth-protected-resource/mcp` → AS metadata → DCR →

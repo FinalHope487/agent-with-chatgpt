@@ -8,8 +8,12 @@
    on an explicit allowlist (`c2c workspace add`); the token is bound to the hub, and
    each tool call is resolved against that allowlist and then confined to the chosen
    project's root. The trade-off is deliberate: **any ChatGPT chat that can use the
-   connector can read any registered project**. Register only what you are willing to
-   expose together, and remove projects with `c2c workspace remove`.
+   connector can read any registered project, and can modify permitted files in it
+   when the token carries `workspace.write` and the project has not set
+   `"allowWrite": false`**. Register only what you are willing to expose together,
+   and remove projects with `c2c workspace remove`. Project instructions and the Skill
+   tell ChatGPT not to write during the C2C loop, but that is behavioral guidance, not
+   an authorization boundary: to enforce read-only access, disable writes locally.
 2. **Workspace content is untrusted.** README, comments, diffs may contain
    prompt injection. Every MCP tool description carries an explicit warning and
    tools never grant capabilities based on file content.
@@ -29,20 +33,29 @@
 | Workspace traversal | `realpath` canonicalization of the deepest existing ancestor; containment check against the canonical root; case-insensitive comparison on macOS/Windows; rejects `..`, absolute escapes, backslash tricks, null bytes |
 | Symlink escape | Canonicalization resolves symlinks before the containment check (file and directory symlinks both covered by tests) |
 | Sensitive files | Deny-by-default patterns (.env*, keys, SSH, cloud creds, keychains…) enforced at resolve time — reads, listings, and search all pass through the same gate; `git diff` adds pathspec excludes; `.env.example` allowed |
+| Unauthorized write | Write tools require the `workspace.write` scope (`INSUFFICIENT_SCOPE` without it) and never run for an unauthenticated caller. Hub mode checks `allowWrite` per workspace, not per token. `"allowWrite": false` in the project's `.c2c.json` turns writes off; when the property is present, any value other than boolean `true` counts as off, and omitting it leaves writes enabled. `.c2c.json` is itself write-protected, so the switch can only be changed locally |
+| Protected paths | Writes refuse `.git`, `.git/`, `.gitmodules`, `.c2c.json`, `.c2cignore` and `.c2c/` (`WRITE_PROTECTED_PATH`, matched at any depth) on top of the read rules: containment, symlink canonicalization, the sensitive-file policy and `.c2cignore` still apply. On Windows, alternate data streams (`:`), trailing dots or spaces and device names (`CON`, `NUL`…) are rejected |
+| Stale or lost update | `write_file`, `edit_file`, `append_file` and `delete_file` need the SHA-256 of the whole file (`expected_sha256`, from `read_file` or the previous write); a mismatch changes nothing (`HASH_MISMATCH`). Replacement goes through a temp file and a second hash check before the rename. This narrows the race with a local editor but is **not** a cross-process lock or a multi-file transaction |
+| Destructive operation | Only single regular files: no directory creation, no recursive delete, no overwrite on create (`FILE_EXISTS`), UTF-8 text only with no NUL characters (delete may remove any regular file), 1 MiB of new content per call, 5 MiB cap on both the existing file and the resulting file. Raw file-system errors are reported as `WRITE_FAILED` with the errno only, never a local path |
 | Oversized file / diff DoS | read_file caps lines and bytes per response; git_diff paginates by byte offset with hard caps; search caps matches and file sizes |
 | Tunnel exposure | Bridge binds 127.0.0.1 only (refuses 0.0.0.0); the only public surface is HTTPS via the tunnel, protected by OAuth; `/health` reveals only a salted workspace hash |
 | Admin API abuse | Loopback-only + random admin token (0600 runtime file) + requests with proxy headers (`cf-connecting-ip`, `x-forwarded-for`) rejected; unauthenticated probes get 404 |
-| Cross-project read (hub) | Only registered projects are reachable; names/ids are matched against the allowlist (a filesystem path is not a valid reference); `..`, absolute paths and symlinks are still contained to the chosen project; per-project sensitive-file rules and `.c2cignore` apply; the registry is re-read on every call so `workspace remove` takes effect immediately |
+| Cross-project access (hub) | Only registered projects are reachable; the `workspace.write` scope and each project's `allowWrite` policy are enforced per call; names/ids are matched against the allowlist (a filesystem path is not a valid reference); `..`, absolute paths and symlinks are still contained to the chosen project; per-project sensitive-file rules and `.c2cignore` apply; the registry is re-read on every call so `workspace remove` takes effect immediately |
 | Over-broad registration | `c2c workspace add` refuses drive roots, your home directory and its parents, and C2C's own state directory (it holds tokens) |
 | Log credential leakage | Logger redacts token prefixes, bearer headers, token-like parameters, and pairing-code-shaped strings before writing |
 | Execution output leak | the agent may nominate test/build/lint logs; a local sanitizer redacts tokens, pairing-code-shaped strings and home paths, truncates size, and refuses private-key blocks entirely. Restricted items are listed without a body. ChatGPT still cannot run commands. |
-| Generated media handoff | ChatGPT's connector remains read-only. The local executor explicitly imports the original browser download into a new workspace-relative path; signatures, size, containment and SVG active-content checks are enforced, and existing files are never overwritten. |
+| Generated media handoff | The connector's write tools handle UTF-8 text only, so binary media import is not supported by the mutation tools. The local executor explicitly imports the original browser download into a new workspace-relative path; signatures, size, containment and SVG active-content checks are enforced, and existing files are never overwritten. |
 | Checkpoint / resume dump | Session checkpoints store short protocol fields only (capped). Resume uses the existing chat or HANDOFF — no new protocol state, no log paste, no re-pairing. |
 
 ## Token & scope design
 
 Scopes: `workspace.read`, `workspace.search`, `git.read`, `execution.read`,
-`offline_access`. Tools enforce scopes individually (`INSUFFICIENT_SCOPE`).
+`workspace.write`, `offline_access`. Tools enforce scopes individually
+(`INSUFFICIENT_SCOPE`). An authorization that names no scope receives all of them,
+including `workspace.write`; one that names supported scopes receives exactly
+those; one that names only unknown scopes falls back to the read-only set. Tokens
+issued before `workspace.write` existed keep their original scopes and stay
+read-only until the connector is authorized again.
 Access tokens: 1 hour. Refresh tokens: 30 days, rotated. All tokens bound to
 `workspace_id` and `client_id`.
 
@@ -58,8 +71,27 @@ tokens are persisted — a stolen state file does not yield usable bearer tokens
 than OS-keychain-based. Raw tokens are never written anywhere. Keychain
 integration is a V2 item.
 
-## What ChatGPT can never do (V1)
+## Supported mutations and execution limits
 
-Write files, delete files, run shell commands, commit, install packages —
-these tools do not exist on the server, so no prompt injection, scope bug, or
-UI confusion can enable them.
+The server exposes exactly five mutating tools. Hub mode adds an optional
+`workspace` argument to each; it is omitted below.
+
+| Tool | Arguments | Behavior |
+| --- | --- | --- |
+| `create_file` | `path`, `content` | Create exclusively; the parent directory must already exist |
+| `write_file` | `path`, `content`, `expected_sha256` | Replace an existing file |
+| `edit_file` | `path`, `old_string`, `new_string`, `expected_sha256` | Replace exactly one match. An empty `old_string` is invalid tool input (schema validation); a nonempty anchor that is not found fails with `EDIT_NO_MATCH`, and several matches fail with `EDIT_AMBIGUOUS`. A CRLF file keeps CRLF |
+| `append_file` | `path`, `content`, `expected_sha256` | Append text |
+| `delete_file` | `path`, `expected_sha256` | Delete one regular file |
+
+`read_file` returns `sha256` of the **whole** file, not just the returned line
+range; it is `null` above 5 MiB, and such files cannot be changed remotely.
+`expected_sha256` is 64 hexadecimal characters. Every mutation returns `path`,
+`action`, `sizeBytes`, `sha256` (the new hash, `null` after delete) and
+`previousSha256` (`null` after create).
+
+Still absent: shell or command execution, a test runner, package installation,
+directory management and git mutation (commit, checkout, push). The server
+exposes no direct tools for these operations. Writing remains
+possible only inside the limits above, and the standard C2C loop keeps all
+execution with the agent.

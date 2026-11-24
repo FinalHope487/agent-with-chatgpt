@@ -10,7 +10,7 @@ You already pay for ChatGPT Plus or Pro, and most of that web quota goes unused.
 - **Built for Codex, works with Claude Code too.** The same install serves either agent.
 - **No API key.** It uses your ChatGPT web subscription, within ChatGPT's normal usage limits.
 - **One connection for all your projects.** No new connector per repository.
-- **Independent review.** ChatGPT reads your workspace and the real Git diff through a read-only MCP connector, then checks the agent's work.
+- **Independent review.** ChatGPT reads your workspace and the real Git diff through an MCP connector, then checks the agent's work.
 - **Easy updates.** The Skill checks for new versions on its own, and a short prompt updates it on demand.
 
 [简体中文](README.zh-CN.md) · [Troubleshooting](docs/troubleshooting.md) · [Security](docs/security.md)
@@ -49,7 +49,7 @@ The first setup normally needs you to sign in to ChatGPT and approve the connect
 You describe a task
         |
         v
-ChatGPT (web)         plans, through a read-only MCP connector
+ChatGPT (web)         plans and reviews, through an MCP connector
         |
         v
 Codex / Claude Code   edits files, runs commands and tests
@@ -98,20 +98,22 @@ If something misbehaves, update first, then see [Troubleshooting](docs/troublesh
 
 ## Tell your agent when to use ChatGPT (optional)
 
-By default your agent decides, task by task, when to call ChatGPT, whether to open a new ChatGPT chat, and what result to ask for. ChatGPT acts as a read-only reviewer, and the agent makes every edit.
+By default your agent decides, task by task, when to call ChatGPT, whether to open a new ChatGPT chat, and what result to ask for. In the C2C workflow ChatGPT acts as a read-only planner and reviewer, and the agent makes every edit.
 
 The install asks you these questions once. You can also say **"Set up ChatGPT involvement"** at any time to redo them. If the file is still missing, the Skill asks once the first time it is used. Your agent asks a few questions with its built-in question tool (which situations should go to ChatGPT, which should not, what extra context to give it first, what form of answer you want back) and saves a short advice file, `agents-with-chatgpt-involvement.md`, in the agent's home folder. It is advice only: it never overrides the Skill's rules, a missing answer means "use your judgment", and deleting the file restores the default.
 
 ## Security and limits
 
-- **Read-only.** ChatGPT can read allowed workspace content. The server exposes no file-editing or shell tools.
-- **Your agent executes.** Edits, commands, tests and commits happen locally.
+- **Controlled file writes.** The connector offers five text-file tools (`create_file`, `write_file`, `edit_file`, `append_file`, `delete_file`). They need the `workspace.write` OAuth scope, which a new authorization gets by default when the client does not request explicit scopes (an explicit scope request may omit write permission). Changing an existing file also needs the SHA-256 of its current content, so a stale write is refused; `.git`, `.c2c.json` and `.c2cignore` are protected. This is not a cross-process lock.
+- **Per-project opt-out.** Set `"allowWrite": false` in a project's `.c2c.json` to turn remote writes off for it. The file is write-protected, so only you can change it. Tokens issued before this feature stay read-only until you authorize again.
+- **No command execution.** The server has no shell, test-runner, package-install or git-commit tool.
+- **Your agent executes.** The Skill tells ChatGPT not to write during the C2C loop; edits, commands, tests and commits happen locally. That is guidance, not enforcement: to guarantee read-only access, disable writes as above.
 - **Authorized.** The public connection needs OAuth and a one-time pairing code. Tokens are stored only as hashes.
 - **Allowlist.** Only registered projects are reachable. Common secret files are blocked, and `.c2cignore` adds exclusions.
-- **Shared boundary.** One hub connection can read **all** registered projects. Do not register repositories you do not want reachable through it.
+- **Shared boundary.** One hub connection can read **all** registered projects, and change the ones that allow writes. Do not register repositories you do not want reachable through it.
 - **You still sign in.** ChatGPT login, Cloudflare login (only for a fixed domain), CAPTCHA or 2FA are done by you. You need a ChatGPT plan that supports custom MCP connectors, and its usage limits still apply.
 
-Details: [Security](docs/security.md) · [Architecture](docs/architecture.md) · [Protocol](docs/protocol.md) · [Roadmap](docs/roadmap.md)
+Details, including exact write semantics: [Security](docs/security.md) · [Architecture](docs/architecture.md) · [Protocol](docs/protocol.md) · [Roadmap](docs/roadmap.md)
 
 ## For developers
 

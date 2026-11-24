@@ -15,13 +15,15 @@ priority after the current stage and must not be designed out.
   client that speaks remote MCP + OAuth 2.1/PKCE can connect with no server change.
   Only the authorize page copy is ChatGPT-specific (`src/auth/oauth.ts`, the
   "ChatGPT is requesting access" line).
-- The ChatGPT coupling lives in the Skill (`skill/SKILL.md`, ~50 KB): browser
-  driving, the `[C2C]` message protocol, connector setup. Adding another site by
-  copying the Skill would duplicate that text. Split it into a core protocol plus
-  small per-platform adapters first.
-- Whether another platform supports MCP *tools that write*, background tasks,
-  or cross-conversation control must be verified per platform. MCP support does
-  not imply any of those.
+- The ChatGPT coupling lives in the Skill (`skill/agents-with-chatgpt/SKILL.md`
+  and its agent-specific `references/`): browser driving, the `[C2C]` message
+  protocol, connector setup. Adding another site by copying the Skill would
+  duplicate that text. Split it into a core protocol plus small per-platform
+  adapters first.
+- This bridge already implements scoped file mutations (five write tools). Whether
+  another platform can *call* MCP tools that write, run background tasks, or
+  control other conversations must be verified per platform. MCP support does not
+  imply any of those.
 - Prefer official APIs / MCP. Browser automation is a fallback only, and must
   not use hidden sessions, bypass authentication, or rotate accounts to evade
   quotas.
@@ -34,4 +36,7 @@ follows this pattern (`TunnelProvider` in `src/tunnel/provider.ts`).
 **Prerequisite shared with the current stage:** per-principal authorization.
 Today a hub token is valid for every registered project (`createHubContext().resolve`
 in `src/hub/registry.ts` only checks the allowlist). Adding more clients before
-that is fixed multiplies the blast radius.
+that is fixed multiplies the blast radius, and write-capable hub tokens
+(`workspace.write` is granted by default) make that blast radius larger than a
+read-only token's: one token can now change every registered project that has not
+set `allowWrite: false`.

@@ -91,7 +91,10 @@ as their own bullets in the section they belong to. Always keep the task goal an
 only the *additional* context. Never turn a Q1 answer into advice that overrides
 workflow ownership or the read-only delegation boundaries in `SKILL.md`. Never record
 that ChatGPT may edit
-files or run commands: it is read-only whatever the preference says.
+files or run commands. Preferences cannot override the Skill's execution boundary:
+although the connector supports scoped file mutations, ChatGPT must not modify files
+or execute commands within the C2C workflow, whatever the preference says. Agent
+retains execution ownership.
 
 ## Finish
 
