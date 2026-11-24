@@ -1,6 +1,7 @@
 # Troubleshooting
 
-First move, always:
+For an MCP tool error `-32603: Internal error`, [capture the error and logs
+first](#mcp-tool-returns--32603-internal-error). For other symptoms, start with:
 
 ```
 c2c doctor
@@ -10,6 +11,74 @@ It checks Node, workspace, bridge, MCP, OAuth and tunnel — and repairs what it
 can (restarts the bridge, restarts the tunnel) without asking.
 
 ## Common situations
+
+### MCP tool returns -32603 Internal error
+
+1. Record the failure time and time zone, connector name, tool name, and exact
+   error. For example, `list_workspaces` can fail before a workspace is selected.
+2. Confirm the active state directory with `c2c state-dir --json`. If it points
+   to a new sandbox directory and both logs and the workspace registry are
+   unexpectedly empty, locate the existing Hub state directory and use it for
+   the remaining commands (see the Windows case below). Capture recent bridge
+   logs, then run the hub diagnostic. If `c2c` is not on
+   `PATH`, use `node "<checkout>/bin/c2c.js"` from the checkout in the Skill's
+   **Locations** section in place of `c2c`.
+
+   ```sh
+   c2c logs -w hub
+   c2c doctor -w hub --json
+   ```
+
+   Correlate the logs with the failure time. Read `report`, `repairs`,
+   `namedRepair`, and `chatgptRepair` from doctor output even if it exits nonzero.
+   When sharing diagnostics, include only relevant excerpts with secrets removed.
+3. Use the observed result to choose the next action.
+
+   | Observation | Action |
+   | --- | --- |
+   | `namedRepair.needed` is true | Follow the Skill's Cloudflare login workflow, then rerun doctor and check the result. |
+   | `chatgptRepair.needed` is true | Follow **reconnect after address reclaim** in the Skill for the reported connector, then rerun doctor. |
+   | Bridge health is uncertain | Wait briefly and rerun doctor once. Keep the connector and bridge configuration in place while the state is uncertain. |
+   | A local check still fails after doctor's repairs | Use the failed check and matching log entry to choose the corresponding recovery step. If the evidence is insufficient, report which check failed and what evidence is missing. |
+   | Local checks pass and neither repair flag is set | Use the same connector and connection/account for one MCP verification attempt. Keep the existing configuration if the error persists. |
+
+4. Verify through MCP once the doctor gate is green. Call `list_workspaces`,
+   then call `workspace_info` for the returned target and compare its
+   `workspaceId` with the project's registered ID. If another read-only tool
+   originally failed, retry it once after the workspace check passes. Resume
+   the pending workflow only after these checks pass. If verification fails,
+   report the failing step, exact error, matching log evidence or its absence,
+   and actions already taken.
+
+#### Verified case on Codex for Windows (2026-11-15)
+
+Both Codex Hub connections returned `-32603: Internal error` on
+`list_workspaces`. The CLI initially resolved its state directory inside the
+Codex app sandbox, where it found no bridge logs or registered workspaces.
+The existing Hub state was under `Documents/Codex/c2c-state`. With that
+directory selected, doctor reported that the bridge and named tunnel were down.
+
+In PowerShell, use the existing Hub directory for this command session.
+Replace the example state path if your Hub uses a different directory.
+
+```powershell
+$env:C2C_STATE_DIR = Join-Path $env:USERPROFILE 'Documents/Codex/c2c-state'
+c2c state-dir --json
+c2c workspace list --json
+c2c logs -w hub
+```
+
+Confirm the registry belongs to the intended Hub. If the target project is
+missing, run `c2c workspace add -w '<project root>' --json` and retain the
+returned workspace ID. Then run `c2c doctor -w hub --json` with the same
+`C2C_STATE_DIR`.
+
+In this case, the sandboxed doctor timed out after 20 seconds even though the
+bridge log showed it had started listening. Rerunning doctor outside the
+Codex network sandbox, with approval and the same state directory, restored
+the bridge and the existing named tunnel. Both repair flags cleared, so the
+existing connector and authorization were reused. Both connections then passed
+`list_workspaces` and `workspace_info` with an ID matching the registration.
 
 ### "Bridge 未运行"
 `c2c start` (or let doctor do it). Bridge logs:
@@ -153,11 +222,37 @@ project file.
 Working as intended: `.env`, keys, credentials and anything matched by
 `.c2cignore` are never readable through ChatGPT. `.env.example` is allowed.
 
+### MCP file mutation fails
+These errors come from the direct write tools (`create_file`, `write_file`,
+`edit_file`, `append_file`, `delete_file`), which sit outside the normal C2C
+execution loop (the agent edits files; ChatGPT does not). They are not a reason
+to enable writes or to re-authorize a healthy read-only C2C session. Error `code`
+values and what to do:
+
+| Code | Meaning and response |
+| --- | --- |
+| `INSUFFICIENT_SCOPE` | The token has no `workspace.write` (older tokens never had it), or the call was unauthenticated. Re-authorize only if direct writing is wanted |
+| `WRITE_DISABLED` | The project's `.c2c.json` has `allowWrite` set to anything but `true`. Respect it; change it locally, with the user's approval |
+| `WRITE_PROTECTED_PATH` | `.git`, `.gitmodules`, `.c2c.json`, `.c2cignore` and `.c2c/` are intentionally off limits. Do not work around it |
+| `ACCESS_DENIED_SENSITIVE_FILE` | A sensitive-file pattern or `.c2cignore` matches the path |
+| `PATH_OUTSIDE_WORKSPACE`, `INVALID_PATH` | The path escapes the workspace or uses a refused spelling (on Windows: `:`, trailing dot or space, device names) |
+| `HASH_MISMATCH` | The file changed after it was read. Read it again, reassess the change and use the new `sha256`; never retry blindly |
+| `EDIT_NO_MATCH` | A nonempty `old_string` is not in the file. Re-read and correct the anchor. (An empty `old_string` is rejected earlier as invalid tool input.) |
+| `EDIT_AMBIGUOUS` | `old_string` matches more than once. Add surrounding context |
+| `FILE_EXISTS` | `create_file` never overwrites. Use `write_file` or `edit_file` with the current `sha256` |
+| `PARENT_NOT_FOUND` | Directories are not created automatically. Create the parent first |
+| `FILE_TOO_LARGE`, `CONTENT_TOO_LARGE` | New content is limited to 1 MiB per call; files above 5 MiB cannot be changed |
+| `BINARY_FILE`, `INVALID_TEXT` | Text changes need valid UTF-8 without NUL characters (delete accepts any regular file) |
+| `NOT_A_FILE`, `FILE_NOT_FOUND` | The target is a directory or does not exist |
+| `WRITE_FAILED` | The file system refused the operation (the errno is in the message). Check permissions, a locked file, and `c2c logs` |
+
 ### I cannot see Projects in the ChatGPT sidebar
-Hover **Chats** /「聊天」, click the … that appears, and choose
-**Organize by project** /「按项目整理」. Then create a project named after
-this workspace, with **project-only memory**. Tell Codex「好了」when the
-collection page is open (`https://chatgpt.com/g/g-p-…/project`).
+In the built-in ChatGPT browser, the agent opens **Chats → … → Organize by
+project** if Projects are hidden. **Bind Project** checks for an exact workspace
+name match. It resumes this session’s active chat if usable in that Project,
+or opens a new chat there. If the list confirms no match, the agent creates
+the Project with **project-only memory**. If the list or memory selector is
+unavailable, the agent reports the browser blocker.
 
 ### This workspace opened the wrong ChatGPT Project
 Do not pick another project by name automatically. Open the collection that

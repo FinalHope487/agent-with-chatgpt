@@ -14,13 +14,17 @@ ChatGPT thinks. Codex works.
 
 You (Codex) own execution: editing, shell, git, tests, recovery.
 ChatGPT owns high-level reasoning: understanding, planning, review, debug strategy.
-The C2C Bridge gives ChatGPT read-only MCP access to the current workspace, so
-control messages between you and ChatGPT stay tiny (< 1 KB) — ChatGPT pulls
-whatever data it needs by itself.
+The C2C Bridge gives ChatGPT MCP access to the current workspace for inspection
+and scoped file mutations, so control messages between you and ChatGPT stay tiny
+(< 1 KB) — ChatGPT pulls whatever data it needs by itself. The connector can
+technically write files, but under this Skill ChatGPT never does: you own every
+file change, command, test and commit, and ChatGPT returns proposed changes
+through PLAN (`docs/protocol.md`).
 
 **Golden rules**
 
 1. NEVER paste file contents, diffs, or logs into ChatGPT. ChatGPT reads them through MCP.
+   Before relying on any file, confirm ChatGPT can actually read its contents through the connector, not just its name or metadata. If it cannot, upload only that file through the built-in ChatGPT browser and confirm ChatGPT can read it there (for example, a `.pdf` or `.svg`); if upload or reading fails, report the limitation. Never upload sensitive or denied files.
 2. NEVER show the user technical internals (MCP, OAuth, PKCE, tunnel, ports, localhost).
    Speak in terms of "连接 ChatGPT / 安全连接 / 配对". The only exception is the
    **guided manual ChatGPT setup** below: expose only the exact settings
@@ -78,7 +82,7 @@ whatever data it needs by itself.
    settings directory. Run `c2c sandbox-allow --json` (idempotent). If it fails
    with EPERM / Operation not permitted, request elevated permissions and retry
    ONCE. After `{ "alreadyAllowed": true }` or `{ "added": true }`, stay silent.
-8. ChatGPT pages: only the URLs in **In-app browser (ChatGPT)**. Never start
+8. ChatGPT pages: follow the navigation rules in **In-app browser (ChatGPT)**, including **Bind Project**. Never start
    from chatgpt.com and click through menus.
 9. **Doctor gate.** After `c2c doctor -w hub --json`, do not `goto` ChatGPT and do not
    send `[C2C]` until local is green — except the reconnect settings pages when
@@ -136,6 +140,8 @@ that close the tab, hide the window, or stall on the settings page.
      A dialog 「與 … 連接」 follows: its 「連接 …」 button navigates the same tab to the bridge authorize
      page — only then run `c2c pair -w hub --json` and fill the code.
    - 新对话 (long-chat only, and only if no saved chat): `https://chatgpt.com/`
+   - Unbound Project: use the Projects sidebar and links as described in **Bind Project**.
+     Use https://chatgpt.com/ if a landing page is needed to reach the sidebar.
    - Saved C2C chat: `conversation.chatUrl` / `session.url` (long-chat, or
      the chat already bound in THIS Codex conversation)
    - Saved Project collection: `conversation.projectUrl`
@@ -169,7 +175,7 @@ that close the tab, hide the window, or stall on the settings page.
    Try Retry once. If it stays Retry-only, `goto` the last working chat URL
    from this thread (or `session.url` if that is the only saved chat), then
    click the on-page `Open … project` / `打开“… ”项目` link — that same-site
-   hop is allowed. Do not treat the URLs-only rule as forbidding this link.
+   hop is allowed.
    On the collection, require the project chat list and new-chat composer
    before continuing. Keep the old saved URL/checkpoint until the replacement
    chat passes the **Workspace check**. Do not `session clear`. Do not use Computer Use.
@@ -208,6 +214,9 @@ that close the tab, hide the window, or stall on the settings page.
 There is ONE bridge, ONE tunnel hostname and ONE ChatGPT connector
 (`Codex with ChatGPT · hub`) for the whole machine. Projects are made visible to it
 with a registry (allowlist). Nothing about a project is set up in ChatGPT.
+The shared access covers reading **and**, unless a project's `.c2c.json` sets
+`"allowWrite": false`, writing files in every registered project. Register only
+projects you are willing to expose together.
 
 **Which `-w` to pass**
 
@@ -282,6 +291,12 @@ Inside the checkout directory (see Locations):
    `c2c update-check --force --json` to refresh the cache (should now report up to date).
 5. Tell the user "✓ 已更新到最新版本" — then resume whatever task triggered this.
    (The updated SKILL.md takes effect from the next Codex session; that's expected.)
+
+Updating the Skill files changes neither existing ChatGPT Project instructions nor
+the scopes already granted. During the next normal Project-instruction check, confirm
+the Project's instructions contain the "may expose file mutation tools" paragraph
+(`docs/protocol.md` §Project instructions) and add it if missing. Do not recreate
+the Project, re-pair the connector or overwrite unrelated instructions for this.
 
 ## Connection choice (once per machine)
 
@@ -361,7 +376,9 @@ Speak only of 临时地址 / 固定域名 / 登录 Cloudflare.
      Only then run `c2c pair -w hub --json` and type that code. As soon as it shows
      Connected / authorized / pairing accepted, continue — do NOT wait for 8
      tools on this page.
-6. Same tab: open the first C2C chat per **Conversation management**
+6. Same tab: open or resume the C2C chat per **Conversation management**.
+   If **Bind Project** applies, it performs the chat selection, workspace check
+   and binding. After it succeeds, go to step 7. For other paths, open the chat
    (Project collection for a new workspace; `https://chatgpt.com/` only
    in long-chat). Confirm Chat mode per **In-app browser** §7 (if it is Work,
    open a new Chat conversation instead). Send the boot prompt from
@@ -384,6 +401,13 @@ Codex with ChatGPT
 
 Ready.
 ```
+
+A new authorization includes the `workspace.write` scope by default when the client
+requests no explicit scopes (an explicit request may omit it),
+so the connector could also change files. Keep every edit with you anyway. A
+project can switch remote writes off with `"allowWrite": false` in its `.c2c.json`
+(edit it locally; remote writes cannot touch that file). Tokens issued before the
+scope existed stay read-only: do not re-pair or recreate the connector just to add it.
 
 If a login wall appears (ChatGPT, Cloudflare): stop, tell the user the ONE thing
 to do ("请登录 ChatGPT，完成后告诉我'好了'"), then continue.
@@ -440,9 +464,17 @@ later say they want a Project, run **Bind Project**. A brand-new workspace
 Never match a Project or a chat by display name. Never upload the repo to
 Project sources. Never click 分享 / Share. Do not rename ChatGPT chats.
 
+### Coding session chat ownership (takes precedence over older one-chat rules below)
+
+At the first ChatGPT use in each new coding-agent session, assign a stable agent-session ID (the host conversation ID if available; otherwise generate a UUID once and retain it in this agent session). Run `c2c session chats list -w <ws> --agent-session <id>`. If this ID has no chat, open a **new** ChatGPT chat, except during **Bind Project**, which first checks for this session's active chat in the existing Project. In the same agent session reuse its active chat. Do not proactively replace it; open another only at the user's request or for the read-only review rule below. After the workspace check, register the exact URL using `c2c session chats add -w <ws> --agent-session <id> --url <url>`. The workspace-wide `session.url` is legacy compatibility only; never use it to choose a chat for a new agent session.
+
+Use `c2c session chats list -w <ws>` to inspect every recorded chat in this project, or add `--agent-session <id>` for this session. To revisit a previous chat in this session, use `c2c session chats use -w <ws> --agent-session <id> --url <url>` and navigate to that URL. A chat owned by another session can be viewed read-only from the project list, but do not silently take over its active pointer.
+
+For **every read-only review**, create a fresh ordinary ChatGPT chat through the available ChatGPT browser/tool interface. Record it with `c2c session chats add -w <ws> --agent-session <id> --url <url> --temporary`. Preserve the prior active URL before adding it. After the review, delete the temporary conversation **in ChatGPT**. In Codex desktop, find its exact conversation ID with `list_threads` (`source: "chatgpt"`), then use `delete_thread` (`source: "chatgpt"`, exact ID); otherwise use the chat UI. Verify it disappeared. The user has explicitly requested deletion of these read-only review chats. Only then run `c2c session chats forget -w <ws> --agent-session <id> --url <url>` and restore the previous chat with `chats use`. `forget` only removes local metadata and must never be reported as remote deletion. If remote deletion is unavailable or fails, report the limitation and keep the record so the user can delete it later. Do not use ChatGPT Temporary Chat mode because it cannot serve as a tracked, revisitable chat.
+
 ### long-chat (do not rewrite this path)
 
-ONE ChatGPT conversation per workspace. Same as before.
+One active ChatGPT conversation per coding-agent session; see Coding session chat ownership above.
 
 - **Find it**: if `conversation.reuseSavedChat` and `conversation.chatUrl`,
   `goto` that URL (foreground + markHandoff) and continue there.
@@ -504,38 +536,41 @@ If the collection 404s or the new chat is not inside the Project, same choice.
 there, boot + HANDOFF from `session.checkpoint` (no logs) + workspace_info,
 then save the new chat URL only after the **Workspace check** passes. Keep `--project-url`.
 
-### Bind Project (user creates the collection once)
+### Bind Project (agent finds or creates the Project)
 
-Do this for a new workspace, or when an existing user asks to switch to
-Project. Do **not** click the ChatGPT sidebar to create the Project
-(Computer Use is forbidden; IAB must not hunt that menu).
+When Project mode has no bound collection, use the same built-in ChatGPT
+browser tab to find or create it. The agent operates the Projects UI.
 
-1. Tell the user exactly this (fill in the workspace name):
-
-```
-请在 ChatGPT 里新建一个项目，名字用「<WORKSPACE>」，记忆请选「仅限项目记忆」。
-
-如果侧栏里看不到「项目」：把鼠标放在「聊天」上，点右边出现的三个点，选择「按项目整理」。
-
-建好后会打开合集页面。看到页面后跟我说「好了」。
-```
-
-2. Wait for「好了」/ the collection page. Same iab tab: read the address bar.
-   It must look like `https://chatgpt.com/g/g-p-…/project`. If it does not,
-   ask them to open that project until it does. Then:
-   `c2c session set -w <ws> --mode project --project-url <url> --connector-name "<connectorName>"`.
-
-3. On that same collection page only, open 右上角 **… → 项目设置**.
-   Do not click 分享. Do not add 来源 / files.
-   - 记忆: 仅限项目记忆 (project-only). Leave 库访问权限 disabled.
-   - 指令: paste **Project instructions** below (fill `{{…}}`: `workspace_name` and
-     `workspace_id` from `c2c workspace add`, the rest from `workspace_info` / setup). Use the exact `connectorName` from setup.
-     Never write the public / temporary address into 指令.
-   Save and close settings.
-
-4. Still on the collection page, create the first chat with the on-page
-   composer, then boot + workspace_info as in setup step 6. Save the chat URL only after
-   the **Workspace check** passes.
+1. Open and expand the Projects list as needed. If it is hidden, use
+   **Chats → … → Organize by project** (「按项目整理」) when available.
+   Search for the exact workspace name returned by `c2c workspace add`.
+   If the list cannot be checked, report the browser blocker. If several
+   names match, use the workspace ID in their Project instructions to
+   disambiguate. Ask which collection to use if the match remains ambiguous.
+   Report a conflict if the matching collection identifies another workspace.
+2. If an exact match exists, open its collection. Run
+   `c2c session chats list -w <ws> --agent-session <id>` to find this
+   session's active chat. Resume it if it is a usable Chat-mode conversation
+   in that collection and is not a temporary review chat. Otherwise, start
+   a new chat from the collection's composer, regardless of other chats in
+   the Project. Keep the existing Project settings.
+3. If the Projects list confirms no exact match, open **New project**, enter
+   the exact workspace name and select **Project-only memory** (「仅限项目记忆」)
+   before submitting. If the option is unavailable, report the blocker before
+   submitting. After an uncertain submission, check the list again before
+   retrying. On the new collection, open **… → Project settings**, save the
+   **Project instructions** below with the exact `connectorName`, and leave
+   library access disabled. Start the first chat from the collection composer.
+4. Confirm the collection URL is `https://chatgpt.com/g/g-p-…/project` and
+   that the chat belongs to it. For a new chat, confirm Chat mode and send
+   the boot prompt. When resuming, keep the existing history and skip boot
+   or task messages already present. Run the **Workspace check** with
+   `workspace_info` as in setup step 6. After it passes, register or activate the chat
+   with the stable agent-session ID, then save the Project binding:
+   - `c2c session chats add -w <ws> --agent-session <id> --url <chat>` for an
+     untracked chat, or `c2c session chats use -w <ws> --agent-session <id> --url <chat>`
+     for this session's existing chat.
+   - `c2c session set -w <ws> --mode project --project-url <collection> --connector-name "<connectorName>"`
 
 ### Project instructions (paste into 项目设置 → 指令)
 
@@ -558,6 +593,10 @@ connector. Never ask anyone to paste file bodies, diffs, or logs. After
 EXECUTED, call execution_output (list, then read) when a readable item
 exists; if status is restricted, review from git instead. Never upload
 the repo into this Project's files or sources.
+
+The connector may expose file mutation tools. Do not call them in this C2C
+workflow. Agent owns all file changes, commands, tests and commits. Return
+proposed changes through PLAN.
 
 When facts conflict, trust this order:
 1. Current code from the connector
@@ -596,7 +635,9 @@ ChatGPT's replies are expected to be substantive (see step 3). Docs: `docs/proto
    per **Conversation management** for `conversation.mode` (foreground +
    markHandoff). long-chat: saved chat, or `https://chatgpt.com/` if none.
    project: this thread's chat URL, or the collection page for a new chat,
-   or **Bind Project** if `projectReady` is false. On a NEW conversation
+   or **Bind Project** if `projectReady` is false. If binding succeeds, continue
+   with checkpoint handling below. For paths that do not need binding, on a
+   NEW conversation
    confirm Chat mode (**In-app browser** §7), then send the boot prompt from
    `docs/protocol.md` §Boot Prompt and the workspace_info check (name the
    exact `connectorName`). Confirm the reply passes the **Workspace check**
@@ -667,7 +708,9 @@ Use ASKING_MODEL as a hint when deciding how much detail to provide. ChatGPT dec
    Then:
    `c2c session set -w <ws> --protocol-state PLAN_RECEIVED --waiting-for none --next-step "execute PLAN"`
 4. Execute the plan yourself with your own harness (your tools, your judgment;
-   ChatGPT does not micro-manage tool calls).
+   ChatGPT does not micro-manage tool calls). Never hand edits to ChatGPT through the
+   connector's write tools. If a review shows ChatGPT changed files itself, treat it as
+   a protocol deviation: check `git diff`, tell the user, then continue from the real state.
    Before you start:
    `c2c session set -w <ws> --protocol-state EXECUTING --waiting-for none --next-step "finish PLAN then record"`
 5. Record the execution so ChatGPT can read it via MCP. Metadata always:
@@ -720,9 +763,9 @@ If status is restricted, ignore it and review from git_diff.
 
 ## Workflow: ChatGPT-generated media
 
-The connector remains read-only. It can view supported PNG/JPEG/GIF/WebP/SVG
-files with `read_image`, but it cannot write into the repository or retrieve a
-browser download by itself.
+The connector's write tools handle UTF-8 text only, not binary media. It can view
+supported PNG/JPEG/GIF/WebP/SVG files with `read_image`, but it cannot save an image
+into the repository or retrieve a browser download by itself.
 
 When the user asks ChatGPT web to generate an image or video:
 
@@ -799,11 +842,16 @@ the previous public address is gone. Doctor already started a new one.
      long-chat → Conversation management switch, same checks. Keep the old
      saved URL until the new chat passes.
 5. If the ChatGPT conversation was lost: same as the failure path in step 4.
-   No file re-uploading (the workspace lives in MCP). If tools point at
+   Do not re-upload readable files; use the file fallback in Golden rule 1 when needed. If tools point at
    the wrong connector, open 项目设置 and confirm 指令 still names
    `connectorName` (never paste the new public address).
 
 ## Workflow: repair（anything looks broken）
+
+For `-32603: Internal error`, follow **MCP tool returns -32603 Internal error**
+in `<checkout>/docs/troubleshooting.md` (see **Locations**). That flow starts
+by capturing logs, applies the doctor gate below, and verifies the same MCP
+connection before resuming.
 
 1. `c2c doctor -w hub --json`. Doctor gate: do not open ChatGPT / send
    `[C2C]` until local is green, except reconnect settings pages.
@@ -821,11 +869,12 @@ the previous public address is gone. Doctor already started a new one.
 | Bridge not running | `c2c start -w hub` (doctor does this automatically) |
 | Tunnel dead / URL unreachable / 全关掉后连接失效 | `c2c doctor -w hub` → if `namedRepair.needed`, login to Cloudflare and doctor again (do not Delete). If `chatgptRepair.needed`, tell the user the message, then **Delete** THIS workspace's connector only (`connectorName`) and create it again. Never Reconnect. After recreate, re-run the **Workspace check** in the saved chat; if it still fails, new chat in the same Project (or long-chat switch) + HANDOFF. |
 | Collection page shows only Retry | Same iab tab: Retry once, then open the last working chat and click its Project link. Do not write INIT/EXECUTED waiting checkpoints until the message is visible. |
-| ChatGPT says tool call failed / 401 | token expired or revoked → re-pair (new pairing code + authorize) |
+| MCP returns HTTP 401 | Follow the authorization recovery flow (new pairing code + authorize). |
+| MCP returns `-32603: Internal error` | Use the troubleshooting flow linked above, including its verification and failure reporting steps. |
 | Pairing code rejected/expired | `c2c pair -w hub --json` for a fresh code |
 | Same explicit ChatGPT setup/reconnect browser configuration step fails twice after repair | Stop automating ChatGPT settings and use **Guided manual ChatGPT setup fallback**. Do not count browser/js timeout, loading/generating, or login/2FA waiting as failures. |
 | Port conflict | handled automatically; never surface to the user |
 | Every new chat “repairs” / cannot write the log or settings directory | `c2c sandbox-allow --json` (once). Do not ask the user. |
 | cloudflared missing | install it yourself (brew/winget), then retry |
-| Sidebar has no「项目」 | Ask the user to hover「聊天」, click the …, choose「按项目整理」 |
+| Sidebar has no「项目」 | Use the sidebar visibility steps in **Bind Project** before checking for a match |
 | Collection page is the wrong Project | Ask the user to open the named collection and say「已找到」, or accept long-chat |

@@ -5,6 +5,12 @@ Data plane: MCP (ChatGPT pulls files, diffs, search results itself).
 
 Never mix the two: control messages carry state, never content.
 
+The MCP connector also exposes scoped file-mutation tools (`create_file`,
+`write_file`, `edit_file`, `append_file`, `delete_file`; see `docs/security.md`).
+What the connector can do is not what this protocol permits: PLAN and REVIEW never
+mutate files. Agent owns every file change, command, test and commit, and
+ChatGPT returns proposed changes through PLAN.
+
 ## States
 
 ```
@@ -165,12 +171,7 @@ NEEDS:
 
 `c2c session --json` → `conversation.mode` chooses how chats are grouped.
 
-- **long-chat:** one long-lived C2C conversation per workspace. Agent opens a
-  replacement chat only when the user asks, the old chat lags, or the chat was
-  lost.
-- **project:** one ChatGPT Project (collection) per workspace. A new Agent
-  conversation starts a new chat **inside that Project**. The same Agent
-  conversation keeps using its saved chat URL.
+- **long-chat and project:** each new coding-agent session starts a new ChatGPT chat. Within that session, reuse its active chat until the user requests a switch. Project chats start inside the workspace Project. During first binding to an existing same-name Project, reuse this session’s active chat if it belongs to the Project and is usable. Otherwise open a new chat in the Project. Record ownership with `c2c session chats add --agent-session <id> --url <url>`; list session or project history with `c2c session chats list`. Every read-only review uses a fresh temporary tracked chat and deletes it from ChatGPT after review before removing local metadata.
 
 Right after the boot prompt, Agent sends a HANDOFF so the new chat can
 continue — a brief, never a data dump (the new chat re-reads code via MCP).
@@ -262,6 +263,9 @@ Rules:
     message (call list_workspaces if unsure). Never read another workspace
     to answer a question about this one. A single-workspace connector has
     no such argument.
+15. The connector may expose file mutation tools. Do not call them in this C2C
+    workflow. Agent owns all file changes, commands, tests and commits. Return
+    proposed changes through PLAN.
 ```
 
 ## Project instructions
@@ -290,6 +294,10 @@ connector. Never ask anyone to paste file bodies, diffs, or logs. After
 EXECUTED, call execution_output (list, then read) when a readable item
 exists; if status is restricted, review from git instead. Never upload
 the repo into this Project's files or sources.
+
+The connector may expose file mutation tools. Do not call them in this C2C
+workflow. Agent owns all file changes, commands, tests and commits. Return
+proposed changes through PLAN.
 
 When facts conflict, trust this order:
 1. Current code from the connector
