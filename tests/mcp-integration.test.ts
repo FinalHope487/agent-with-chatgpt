@@ -77,10 +77,14 @@ afterAll(async () => {
 });
 
 describe("MCP tools over Streamable HTTP", () => {
-  it("lists all ten read-only tools", async () => {
+  it("lists the ten read tools and the five write tools", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((tool) => tool.name).sort();
     expect(names).toEqual([
+      "append_file",
+      "create_file",
+      "delete_file",
+      "edit_file",
       "execution_output",
       "execution_summary",
       "git_diff",
@@ -91,15 +95,17 @@ describe("MCP tools over Streamable HTTP", () => {
       "search_workspace",
       "test_status",
       "workspace_info",
+      "write_file",
     ]);
-    // no write tools in V1
-    for (const forbidden of ["write_file", "delete_file", "execute_shell", "git_commit", "install_package"]) {
+    // writing files is the only mutation; there is still no shell, git write or test runner
+    for (const forbidden of ["execute_shell", "run_tests", "git_commit", "install_package"]) {
       expect(names).not.toContain(forbidden);
     }
 
     expectToolOutputSchema(tools, "workspace_info", ["workspaceId", "workspaceName", "projectType", "git"]);
     expectToolOutputSchema(tools, "list_directory", ["path", "entries", "total", "hasMore"]);
-    expectToolOutputSchema(tools, "read_file", ["path", "content", "startLine", "endLine", "nextStartLine"]);
+    expectToolOutputSchema(tools, "read_file", ["path", "content", "startLine", "endLine", "nextStartLine", "sha256"]);
+    expectToolOutputSchema(tools, "write_file", ["path", "action", "sizeBytes", "sha256", "previousSha256"]);
     expectToolOutputSchema(tools, "read_image", ["path", "sizeBytes", "mimeType"]);
     expectToolOutputSchema(tools, "search_workspace", ["matches", "matchCount", "truncated", "engine"]);
     expectToolOutputSchema(tools, "git_status", ["isRepo", "branch", "staged", "unstaged", "untracked", "hidden"]);

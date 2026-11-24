@@ -42,6 +42,20 @@ export const SENSITIVE_PATTERNS: string[] = [
   ".c2c-secrets*",
 ];
 
+/**
+ * Paths remote write tools may never touch, even though they are readable:
+ * git internals and the connector's own security configuration. Without this a
+ * write-capable client could loosen .c2cignore or plant git hooks.
+ */
+export const WRITE_PROTECTED_PATTERNS: string[] = [
+  ".git",
+  ".git/",
+  ".gitmodules",
+  ".c2c.json",
+  ".c2cignore",
+  ".c2c/",
+];
+
 /** High-noise directories excluded from listing/search by default. */
 export const NOISE_PATTERNS: string[] = [
   ".git/",
@@ -76,11 +90,13 @@ export class IgnoreRules {
   private sensitive: Ignore;
   private noise: Ignore;
   private custom: Ignore;
+  private writeProtected: Ignore;
 
   constructor(workspaceRoot: string) {
     this.sensitive = ignore().add(SENSITIVE_PATTERNS);
     this.noise = ignore().add(NOISE_PATTERNS);
     this.custom = ignore();
+    this.writeProtected = ignore().add(WRITE_PROTECTED_PATTERNS);
     const c2cignore = path.join(workspaceRoot, ".c2cignore");
     try {
       if (fs.existsSync(c2cignore)) {
@@ -95,6 +111,12 @@ export class IgnoreRules {
   isSensitive(relPath: string): boolean {
     if (!relPath || relPath === ".") return false;
     return this.sensitive.ignores(relPath) || this.custom.ignores(relPath);
+  }
+
+  /** True when remote write tools must refuse the path (see WRITE_PROTECTED_PATTERNS). */
+  isWriteProtected(relPath: string): boolean {
+    if (!relPath || relPath === ".") return true;
+    return this.writeProtected.ignores(relPath);
   }
 
   /** True when the path should be hidden from listing/search (not an error). */

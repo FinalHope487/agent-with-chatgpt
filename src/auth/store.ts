@@ -8,10 +8,17 @@ export const SUPPORTED_SCOPES = [
   "workspace.search",
   "git.read",
   "execution.read",
+  "workspace.write",
   "offline_access",
 ] as const;
 
 export type Scope = (typeof SUPPORTED_SCOPES)[number];
+
+/** Granted when the client names no (valid) scope. Writes are on by default for new authorizations. */
+export const DEFAULT_SCOPES: readonly Scope[] = SUPPORTED_SCOPES;
+
+/** What an authorization falls back to when the client asked only for scopes we do not know. */
+export const READ_ONLY_SCOPES: readonly Scope[] = SUPPORTED_SCOPES.filter((scope) => scope !== "workspace.write");
 
 export interface ClientRegistration {
   clientId: string;
@@ -271,8 +278,9 @@ export class AuthStore {
 }
 
 export function filterScopes(requested: string | undefined): string[] {
-  if (!requested || requested.trim() === "") return [...SUPPORTED_SCOPES];
+  if (!requested || requested.trim() === "") return [...DEFAULT_SCOPES];
   const asked = requested.split(/[\s+]+/).filter(Boolean);
   const granted = asked.filter((scope) => (SUPPORTED_SCOPES as readonly string[]).includes(scope));
-  return granted.length > 0 ? granted : [...SUPPORTED_SCOPES];
+  // Unknown-only requests never gain write access by accident.
+  return granted.length > 0 ? granted : [...READ_ONLY_SCOPES];
 }

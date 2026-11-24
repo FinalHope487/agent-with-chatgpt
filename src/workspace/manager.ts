@@ -13,7 +13,16 @@ export type WorkspaceErrorCode =
   | "NOT_A_FILE"
   | "NOT_A_DIRECTORY"
   | "BINARY_FILE"
-  | "FILE_TOO_LARGE";
+  | "FILE_TOO_LARGE"
+  | "WRITE_DISABLED"
+  | "WRITE_PROTECTED_PATH"
+  | "FILE_EXISTS"
+  | "PARENT_NOT_FOUND"
+  | "HASH_MISMATCH"
+  | "INVALID_TEXT"
+  | "CONTENT_TOO_LARGE"
+  | "EDIT_NO_MATCH"
+  | "EDIT_AMBIGUOUS";
 
 export class WorkspaceError extends Error {
   constructor(
@@ -38,6 +47,8 @@ export interface ReadFileResult {
   remainingLines: number;
   nextStartLine: number | null;
   content: string;
+  /** SHA-256 (hex) of the whole file; null when the file is too large to be edited remotely. */
+  sha256: string | null;
 }
 
 export interface DirEntry {
@@ -58,6 +69,8 @@ export interface ListDirectoryResult {
 export interface ProjectConfig {
   name?: string;
   maxIterations?: number;
+  /** Set to false in .c2c.json to turn the remote write tools off for this project. Default: on. */
+  allowWrite?: boolean;
 }
 
 function parseProjectConfig(value: unknown): ProjectConfig {
@@ -66,6 +79,8 @@ function parseProjectConfig(value: unknown): ProjectConfig {
   const config: ProjectConfig = {};
   if (typeof raw.name === "string") config.name = raw.name;
   if (typeof raw.maxIterations === "number") config.maxIterations = raw.maxIterations;
+  // Fail closed: any explicit value other than true ("false", 0, null) turns remote writes off.
+  if ("allowWrite" in raw) config.allowWrite = raw.allowWrite === true;
   return config;
 }
 
@@ -76,6 +91,9 @@ function stringRecord(value: unknown): Record<string, string> {
   );
   return Object.fromEntries(entries);
 }
+
+/** Files above this size are neither hashed on read nor editable through the write tools. */
+export const MAX_EDITABLE_BYTES = 5 * 1024 * 1024;
 
 const DEFAULT_MAX_LINES = 400;
 const HARD_MAX_LINES = 2000;
@@ -232,6 +250,10 @@ export class Workspace {
     rl.close();
 
     const remaining = Math.max(0, totalLines - actualEnd);
+    const sha256 =
+      stat.size <= MAX_EDITABLE_BYTES
+        ? createHash("sha256").update(await fs.promises.readFile(abs)).digest("hex")
+        : null;
     return {
       path: rel,
       sizeBytes: stat.size,
@@ -242,6 +264,7 @@ export class Workspace {
       remainingLines: remaining,
       nextStartLine: remaining > 0 ? actualEnd + 1 : null,
       content: lines.join("\n"),
+      sha256,
     };
   }
 

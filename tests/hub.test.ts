@@ -315,7 +315,7 @@ describe("hub MCP server", () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
     expect(names).toContain("list_workspaces");
-    expect(names).toHaveLength(11);
+    expect(names).toHaveLength(16); // list_workspaces + 10 read tools + 5 write tools
     for (const tool of tools.filter((t) => t.name !== "list_workspaces")) {
       const props = (tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {};
       expect(Object.keys(props), tool.name).toContain("workspace");
@@ -500,7 +500,7 @@ describe("hub MCP server", () => {
 });
 
 describe("single-project mode is unchanged by hub support", () => {
-  it("exposes the original ten tools and no workspace argument", async () => {
+  it("keeps the original ten tools unchanged, adds five write tools, and no workspace argument", async () => {
     const stateDir = isolateStateDir();
     const root = makeTmpDir("single");
     makeGitRepo(root);
@@ -519,7 +519,7 @@ describe("single-project mode is unchanged by hub support", () => {
     );
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(10);
+      expect(tools).toHaveLength(15);
       expect(tools.map((t) => t.name)).not.toContain("list_workspaces");
       // the original input arguments of every tool, exactly (taken from HEAD's src/mcp/server.ts)
       const original: Record<string, string[]> = {
@@ -533,6 +533,12 @@ describe("single-project mode is unchanged by hub support", () => {
         test_status: [],
         execution_summary: ["limit"],
         execution_output: ["action", "id", "limit"],
+        // the five write tools are additive; none takes a workspace argument in single mode
+        create_file: ["content", "path"],
+        write_file: ["content", "expected_sha256", "path"],
+        edit_file: ["expected_sha256", "new_string", "old_string", "path"],
+        append_file: ["content", "expected_sha256", "path"],
+        delete_file: ["expected_sha256", "path"],
       };
       const actual = Object.fromEntries(
         tools.map((t) => [t.name, Object.keys((t.inputSchema as { properties?: Record<string, unknown> }).properties ?? {}).sort()])
