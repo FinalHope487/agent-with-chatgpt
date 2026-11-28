@@ -77,6 +77,42 @@ describe("c2c CLI: workspace registry, prefs and sandbox-allow", () => {
     expect(missing.json.ok).toBe(false);
   });
 
+  it("keeps remote writes off until the user approves, and reports the state", () => {
+    const dir = project("writes");
+    c2c("workspace", "add", dir, "--name", "w", "--json");
+    const status = (): Record<string, any> => c2c("workspace", "write-status", "-w", dir, "--json").json;
+
+    expect(status()).toMatchObject({ ok: true, registered: true, consent: "unset", projectVeto: false, remoteWritesAllowed: false });
+
+    const unconfirmed = c2c("workspace", "enable-write", "-w", dir, "--json");
+    expect(unconfirmed.status).toBe(1);
+    expect(unconfirmed.json.code).toBe("CONFIRMATION_REQUIRED");
+    expect(status().consent).toBe("unset");
+
+    const enabled = c2c("workspace", "enable-write", "-w", dir, "--yes", "--json");
+    expect(enabled.status, enabled.stderr).toBe(0);
+    expect(enabled.json).toMatchObject({ ok: true, consent: "enabled", remoteWritesAllowed: true });
+
+    fs.writeFileSync(path.join(dir, ".c2c.json"), JSON.stringify({ allowWrite: false }));
+    expect(status()).toMatchObject({ consent: "enabled", projectVeto: true, remoteWritesAllowed: false });
+    fs.rmSync(path.join(dir, ".c2c.json"));
+
+    const disabled = c2c("workspace", "disable-write", "-w", dir, "--json");
+    expect(disabled.json).toMatchObject({ ok: true, consent: "disabled", remoteWritesAllowed: false });
+
+    // a project that is not registered cannot be approved (the connector cannot reach it anyway)
+    const stranger = project("unregistered");
+    const notRegistered = c2c("workspace", "enable-write", "-w", stranger, "--yes", "--json");
+    expect(notRegistered.status).toBe(1);
+    expect(notRegistered.json.code).toBe("WORKSPACE_NOT_REGISTERED");
+
+    // removing and registering again starts over
+    c2c("workspace", "enable-write", "-w", dir, "--yes", "--json");
+    c2c("workspace", "remove", "w", "--json");
+    c2c("workspace", "add", dir, "--name", "w", "--json");
+    expect(status()).toMatchObject({ registered: true, consent: "unset", remoteWritesAllowed: false });
+  });
+
   it("refuses roots that would expose too much", () => {
     const cases: Array<[string, string[], RegExp]> = [
       ["drive root", [path.parse(process.cwd()).root], /drive root/],

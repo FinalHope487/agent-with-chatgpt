@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { MAX_EDITABLE_BYTES, Workspace, WorkspaceError } from "./manager.js";
+import { isWriteConsented } from "../config/write-consent.js";
 
 /** Largest content a single create/write/append/edit call may carry. */
 export const MAX_WRITE_BYTES = 1024 * 1024;
@@ -26,11 +27,19 @@ const sha256 = (buf: Buffer): string => createHash("sha256").update(buf).digest(
 
 /**
  * Resolve a path for writing. Stricter than reading: the connector's own
- * configuration and git internals are off limits, and a per-project kill switch applies.
+ * configuration and git internals are off limits, the local user must have approved
+ * remote writes for this workspace, and a per-project veto applies.
  */
 function resolveWritable(workspace: Workspace, requested: string): { abs: string; rel: string } {
   if (workspace.projectConfig.allowWrite === false) {
     throw new WorkspaceError("WRITE_DISABLED", "Remote writes are turned off for this workspace (.c2c.json allowWrite=false).");
+  }
+  // Re-read on every call so a revoke applies at once. Missing, denied or unreadable all mean no.
+  if (!isWriteConsented(workspace.id)) {
+    throw new WorkspaceError(
+      "WRITE_NOT_ENABLED",
+      "Remote writes are not enabled for this workspace: the user has not approved them. Do not retry; tell the agent in your reply."
+    );
   }
   if (process.platform === "win32" && typeof requested === "string") {
     // NTFS alias tricks: alternate data streams (a:b), trailing dots/spaces and device names
@@ -129,6 +138,47 @@ function guardResultSize(next: Buffer, rel: string): void {
   if (next.length > MAX_EDITABLE_BYTES) {
     throw new WorkspaceError("CONTENT_TOO_LARGE", `The resulting file ${rel} would exceed ${MAX_EDITABLE_BYTES} bytes.`);
   }
+}
+
+/** Prepare a DOCX snapshot under the same write gate as the text tools. */
+export function prepareDocumentMutation(
+  workspace: Workspace,
+  requested: string,
+  expectedSha256: string
+): { path: string; bytes: Buffer } {
+  const { abs, rel } = resolveWritable(workspace, requested);
+  if (!/\.docx$/i.test(rel)) {
+    throw new WorkspaceError("UNSUPPORTED_DOCUMENT", "Only .docx documents are supported.");
+  }
+  const current = loadVerified(abs, rel, expectedSha256, false);
+  if (current.buf.length > MAX_EDITABLE_BYTES) {
+    throw new WorkspaceError("FILE_TOO_LARGE", "Document exceeds the editable file size limit.");
+  }
+  return { path: rel, bytes: current.buf };
+}
+
+/** Commit a validated DOCX candidate; refresh the project veto after async rendering. */
+export function commitDocumentMutation(
+  workspace: Workspace,
+  requested: string,
+  next: Buffer,
+  expectedSha256: string
+): MutationResult {
+  const fresh = new Workspace(workspace.root);
+  if (fresh.id !== workspace.id) {
+    throw new WorkspaceError("PATH_OUTSIDE_WORKSPACE", "Workspace identity changed during document editing.");
+  }
+  const { abs, rel } = resolveWritable(fresh, requested);
+  if (!/\.docx$/i.test(rel)) {
+    throw new WorkspaceError("UNSUPPORTED_DOCUMENT", "Only .docx documents are supported.");
+  }
+  guardResultSize(next, rel);
+  const current = loadVerified(abs, rel, expectedSha256, false);
+  if (current.buf.length > MAX_EDITABLE_BYTES) {
+    throw new WorkspaceError("FILE_TOO_LARGE", "Document exceeds the editable file size limit.");
+  }
+  replaceAtomically(abs, rel, next, current.mode, expectedSha256);
+  return finish(rel, "edit", next, sha256(current.buf));
 }
 
 /** Create a new file. Fails if the path exists or its parent directory is missing. */

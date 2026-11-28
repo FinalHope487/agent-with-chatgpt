@@ -77,19 +77,22 @@ afterAll(async () => {
 });
 
 describe("MCP tools over Streamable HTTP", () => {
-  it("lists the ten read tools and the five write tools", async () => {
+  it("lists the twelve read tools and the six write tools", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((tool) => tool.name).sort();
     expect(names).toEqual([
       "append_file",
       "create_file",
       "delete_file",
+      "edit_document",
       "edit_file",
       "execution_output",
       "execution_summary",
       "git_diff",
       "git_status",
       "list_directory",
+      "read_document",
+      "read_document_image",
       "read_file",
       "read_image",
       "search_workspace",
@@ -107,6 +110,12 @@ describe("MCP tools over Streamable HTTP", () => {
     expectToolOutputSchema(tools, "read_file", ["path", "content", "startLine", "endLine", "nextStartLine", "sha256"]);
     expectToolOutputSchema(tools, "write_file", ["path", "action", "sizeBytes", "sha256", "previousSha256"]);
     expectToolOutputSchema(tools, "read_image", ["path", "sizeBytes", "mimeType"]);
+    expectToolOutputSchema(tools, "read_document", ["path", "sha256", "blocks", "offset", "nextOffset", "totalBlocks", "images", "warnings"]);
+    expectToolOutputSchema(tools, "read_document_image", ["path", "source", "mimeType", "image_id", "page"]);
+    expectToolOutputSchema(tools, "edit_document", ["path", "action", "sizeBytes", "sha256", "previousSha256"]);
+    for (const [name, readOnlyHint] of [["read_document", true], ["read_document_image", true], ["edit_document", false]] as const) {
+      expect(tools.find((tool) => tool.name === name)?.annotations?.readOnlyHint, name).toBe(readOnlyHint);
+    }
     expectToolOutputSchema(tools, "search_workspace", ["matches", "matchCount", "truncated", "engine"]);
     expectToolOutputSchema(tools, "git_status", ["isRepo", "branch", "staged", "unstaged", "untracked", "hidden"]);
     expectToolOutputSchema(tools, "git_diff", ["isRepo", "mode", "diff", "hasMore", "nextOffset"]);

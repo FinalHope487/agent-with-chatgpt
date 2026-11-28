@@ -311,11 +311,16 @@ describe("hub MCP server", () => {
     delete process.env.C2C_STATE_DIR;
   });
 
-  it("exposes list_workspaces plus a workspace argument on every other tool", async () => {
+  it("exposes list_workspaces plus 12 read and 6 write tools with workspace arguments", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
     expect(names).toContain("list_workspaces");
-    expect(names).toHaveLength(16); // list_workspaces + 10 read tools + 5 write tools
+    expect(names).toHaveLength(19); // list_workspaces + 12 read tools + 6 write tools
+    for (const [name, readOnlyHint] of [["read_document", true], ["read_document_image", true], ["edit_document", false]] as const) {
+      const tool = tools.find((t) => t.name === name);
+      expect(tool?.annotations?.readOnlyHint, name).toBe(readOnlyHint);
+      expect(Object.keys(tool?.inputSchema.properties ?? {}), name).toContain("workspace");
+    }
     for (const tool of tools.filter((t) => t.name !== "list_workspaces")) {
       const props = (tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {};
       expect(Object.keys(props), tool.name).toContain("workspace");
@@ -500,7 +505,7 @@ describe("hub MCP server", () => {
 });
 
 describe("single-project mode is unchanged by hub support", () => {
-  it("keeps the original ten tools unchanged, adds five write tools, and no workspace argument", async () => {
+  it("exposes twelve read tools and six write tools without a workspace argument", async () => {
     const stateDir = isolateStateDir();
     const root = makeTmpDir("single");
     makeGitRepo(root);
@@ -519,7 +524,7 @@ describe("single-project mode is unchanged by hub support", () => {
     );
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(15);
+      expect(tools).toHaveLength(18);
       expect(tools.map((t) => t.name)).not.toContain("list_workspaces");
       // the original input arguments of every tool, exactly (taken from HEAD's src/mcp/server.ts)
       const original: Record<string, string[]> = {
@@ -527,6 +532,8 @@ describe("single-project mode is unchanged by hub support", () => {
         list_directory: ["depth", "limit", "offset", "path"],
         read_file: ["end_line", "path", "start_line"],
         read_image: ["path"],
+        read_document: ["limit", "offset", "path"],
+        read_document_image: ["expected_sha256", "image_id", "page", "path"],
         search_workspace: ["glob", "limit", "path", "query", "regex"],
         git_status: [],
         git_diff: ["max_bytes", "mode", "offset", "path"],
@@ -539,6 +546,7 @@ describe("single-project mode is unchanged by hub support", () => {
         edit_file: ["expected_sha256", "new_string", "old_string", "path"],
         append_file: ["content", "expected_sha256", "path"],
         delete_file: ["expected_sha256", "path"],
+        edit_document: ["edits", "expected_sha256", "path"],
       };
       const actual = Object.fromEntries(
         tools.map((t) => [t.name, Object.keys((t.inputSchema as { properties?: Record<string, unknown> }).properties ?? {}).sort()])

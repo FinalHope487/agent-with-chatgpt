@@ -76,7 +76,7 @@ function pairingPage(opts: {
     "workspace.search": "Search this workspace",
     "git.read": "Read git status and diffs",
     "execution.read": "Read execution summaries",
-    "workspace.write": "Create, edit, append to and delete text files in this workspace",
+    "workspace.write": "Create, edit, append to and delete text files, only in projects where you turned writes on locally",
     offline_access: "Stay connected between sessions",
   };
   const canWrite = opts.scopes.includes("workspace.write");
@@ -121,7 +121,7 @@ function pairingPage(opts: {
 <body>
 <div class="card">
   <h1>${escapedProductName}</h1>
-  <p class="sub">ChatGPT is requesting access to workspace <strong>${escapedWorkspaceName}</strong> (${canWrite ? "read and write" : "read-only"}):</p>
+  <p class="sub">ChatGPT is requesting access to workspace <strong>${escapedWorkspaceName}</strong> (${canWrite ? "read; writes need your approval per project" : "read-only"}):</p>
   <ul>${scopeList}</ul>
   <form method="POST" action="authorize">
     <input type="hidden" name="request_id" value="${escapedRequestId}">

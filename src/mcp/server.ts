@@ -9,6 +9,7 @@ import { listExecutionOutputs, readExecutionOutput } from "../execution/output.j
 import type { Logger } from "../logger/index.js";
 import { PRODUCT_NAME, VERSION } from "../version.js";
 import { readWorkspaceImage } from "../workspace/media.js";
+import { readDocument, documentImage, documentPage, editDocument } from "../documents/docx.js";
 import { HubError, type HubContext } from "../hub/registry.js";
 import {
   appendFile,
@@ -642,7 +643,7 @@ export function createMcpServer(ctx: McpContext): McpServer {
       name,
       {
         title,
-        description: `${description} Only UTF-8 text inside the workspace; .git, .c2c.json, .c2cignore and sensitive files are refused. ${UNTRUSTED_NOTE}`,
+        description: `${description} Works only when the user has approved remote writes for this workspace (otherwise WRITE_NOT_ENABLED: do not retry, tell the agent) and normally only when the user asked you to make this change. Only UTF-8 text inside the workspace; .git, .c2c.json, .c2cignore and sensitive files are refused. ${UNTRUSTED_NOTE}`,
         inputSchema: withWorkspace(shape),
         outputSchema: writeResultOutputSchema,
         annotations: { readOnlyHint: false, destructiveHint: destructive, idempotentHint: false },
@@ -707,6 +708,137 @@ export function createMcpServer(ctx: McpContext): McpServer {
     { path: z.string(), expected_sha256: expectedSha },
     true,
     (workspace, args) => deleteFile(workspace, args.path, args.expected_sha256)
+  );
+
+  server.registerTool(
+    "read_document",
+    {
+      title: "Read document",
+      description: `Read DOCX paragraphs, tables, formula metadata and embedded image references. Returns a SHA-256 for subsequent image reads or edits. Requires local Python and lxml; dependencies are never installed automatically. ${UNTRUSTED_NOTE}`,
+      inputSchema: withWorkspace({
+        path: z.string(),
+        offset: z.number().int().min(0).default(0),
+        limit: z.number().int().min(1).max(100).default(20),
+      }),
+      outputSchema: {
+        path: z.string(),
+        sha256: z.string(),
+        blocks: z.array(z.unknown()),
+        offset: z.number().int().nonnegative(),
+        nextOffset: z.number().int().nonnegative().nullable(),
+        totalBlocks: z.number().int().nonnegative(),
+        images: z.array(z.object({
+          id: z.string(),
+          sha256: z.string(),
+          sizeBytes: z.number().int().nonnegative(),
+        })),
+        warnings: z.array(z.string()),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (args, extra) => {
+      const denied = requireScope(extra.authInfo, "workspace.read");
+      if (denied) return denied;
+      const resolved = target(args);
+      if (!(resolved instanceof Workspace)) return resolved;
+      try {
+        return okStructured(await readDocument(resolved, args.path, args.offset, args.limit));
+      } catch (error) {
+        return mapError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "read_document_image",
+    {
+      title: "Read document image",
+      description: `Inspect one embedded DOCX image or one rendered page using the SHA-256 from read_document. Supply exactly one of image_id or page. Page rendering requires local Microsoft Word and Poppler in addition to Python and lxml. ${UNTRUSTED_NOTE}`,
+      inputSchema: withWorkspace({
+        path: z.string(),
+        expected_sha256: expectedSha.describe("SHA-256 returned by read_document"),
+        image_id: z.string().min(1).optional(),
+        page: z.number().int().min(1).max(500).optional(),
+      }),
+      outputSchema: {
+        path: z.string(),
+        source: z.enum(["embedded", "page"]),
+        mimeType: z.string(),
+        image_id: z.string().optional(),
+        page: z.number().int().positive().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async (args, extra) => {
+      const denied = requireScope(extra.authInfo, "workspace.read");
+      if (denied) return denied;
+      const resolved = target(args);
+      if (!(resolved instanceof Workspace)) return resolved;
+      if ((args.image_id === undefined) === (args.page === undefined)) {
+        return fail("INVALID_ARGUMENTS", "Supply exactly one of image_id or page.");
+      }
+      try {
+        const rel = resolved.resolve(args.path).rel;
+        const image = args.image_id !== undefined
+          ? await documentImage(resolved, args.path, args.expected_sha256, args.image_id)
+          : await documentPage(resolved, args.path, args.expected_sha256, args.page!);
+        const metadata = {
+          path: rel,
+          source: args.image_id !== undefined ? "embedded" as const : "page" as const,
+          mimeType: image.mimeType,
+          ...(args.image_id !== undefined ? { image_id: args.image_id } : { page: args.page }),
+        };
+        return {
+          content: [
+            { type: "text" as const, text: JSON.stringify(metadata, null, 2) },
+            { type: "image" as const, data: image.data, mimeType: image.mimeType },
+          ],
+          structuredContent: metadata,
+        };
+      } catch (error) {
+        return mapError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "edit_document",
+    {
+      title: "Edit document",
+      description: `Edit plain text in existing .docx paragraphs identified by read_document IDs. Requires expected_sha256 and exact expected_text for each paragraph. Only when explicitly requested by the user and remote writes are locally approved (otherwise WRITE_NOT_ENABLED: do not retry, tell the agent). Requires local Python, lxml and Microsoft Word; missing dependencies return structured errors and are never installed automatically. ${UNTRUSTED_NOTE}`,
+      inputSchema: withWorkspace({
+        path: z.string(),
+        expected_sha256: expectedSha.describe("SHA-256 returned by read_document"),
+        edits: z.array(z.object({
+          id: z.string().min(1).max(100),
+          expected_text: z.string().max(100000),
+          new_text: z.string().max(100000),
+        })).min(1).max(100),
+      }),
+      outputSchema: writeResultOutputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    },
+    async (args, extra) => {
+      const denied = requireWriteScope(extra.authInfo);
+      if (denied) return denied;
+      const resolved = target(args);
+      if (!(resolved instanceof Workspace)) return resolved;
+      try {
+        const result = await editDocument(resolved, {
+          path: args.path,
+          expected_sha256: args.expected_sha256,
+          edits: args.edits,
+        });
+        ctx.logger.info(`workspace write: ${result.action} ${result.path} in ${resolved.name}`);
+        return okStructured(result);
+      } catch (error) {
+        const errno = (error as NodeJS.ErrnoException).code;
+        if (!(error instanceof WorkspaceError) && typeof errno === "string") {
+          return fail("WRITE_FAILED", `The file system refused the operation (${errno}).`);
+        }
+        return mapError(error);
+      }
+    }
   );
 
   return server;

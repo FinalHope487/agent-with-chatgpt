@@ -9,6 +9,7 @@ import { adminFetch, ensureBridge, stopBridge } from "../process/daemon.js";
 import { Workspace } from "../workspace/manager.js";
 import { AuthStore } from "../auth/store.js";
 import { detectTunnelBinaries } from "../tunnel/detect.js";
+import { checkPublicHealth } from "../tunnel/public-health.js";
 import {
   chooseQuickTunnel,
   hasCloudflaredCert,
@@ -28,6 +29,7 @@ import {
 } from "../tunnel/state.js";
 import { Logger } from "../logger/index.js";
 import { getStateDir } from "../config/paths.js";
+import { readWriteConsent, setWriteConsent } from "../config/write-consent.js";
 import {
   ensureSandboxAllowlist,
   getCodexConfigPath,
@@ -70,6 +72,10 @@ import {
 } from "../config/endpoint.js";
 import { PRODUCT_NAME, VERSION } from "../version.js";
 import {
+  activeChat,
+  forgetChat,
+  listChats,
+  registerChat,
   clearChatPointer,
   mergeSession,
   readSession,
@@ -469,8 +475,10 @@ program
   .option("--no-fix", "diagnose only, do not repair")
   .option("--json", "machine-readable output", false)
   .action(async (opts: { workspace?: string; fix: boolean; json: boolean }) => {
-    const root = resolveWorkspace(opts.workspace);
-    const report: Record<string, { ok: boolean; detail?: string }> = {};
+    const root = !opts.fix && opts.workspace === HUB_KEYWORD
+      ? path.join(getStateDir(), "hub")
+      : resolveWorkspace(opts.workspace);
+    const report: Record<string, { ok: boolean; detail?: string; code?: string }> = {};
     const results: string[] = [];
 
     // Node
@@ -478,7 +486,7 @@ program
     report.node = { ok: nodeMajor >= 20, detail: `v${process.versions.node}` };
 
     // The state directory must be writable (an agent sandbox such as Claude Code's can block it)
-    const stateDirCheck = checkStateDirWritable();
+    const stateDirCheck = checkStateDirWritable(getStateDir(), opts.fix);
     report.stateDir = stateDirCheck.ok
       ? { ok: true, detail: stateDirCheck.stateDir }
       : { ok: false, detail: stateDirCheck.error };
@@ -526,7 +534,11 @@ program
         runtime = observation.runtime;
       } else if (observation.state === "unknown") {
         bridgeUnknown = true;
-        report.bridge = { ok: false, detail: `状态无法确认（${observation.reason}），未自动修复` };
+        report.bridge = {
+          ok: false,
+          code: observation.reason,
+          detail: `状态无法确认（${observation.reason}），未自动修复`,
+        };
       } else if (opts.fix) {
         try {
           runtime = (await ensureBridge(root)).runtime;
@@ -599,8 +611,19 @@ program
       },
     };
 
+    let adminInfo: AdminInfo | undefined;
     if (runtime) {
-      let info = await adminFetch<AdminInfo>(runtime, "GET", "/admin/info");
+      try {
+        adminInfo = await adminFetch<AdminInfo>(runtime, "GET", "/admin/info");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        report.bridge = { ok: false, code: "ADMIN_INFO_FAILED", detail: message };
+        report.tunnel = { ok: false, detail: `ADMIN_INFO_FAILED: ${message}` };
+      }
+    }
+
+    if (runtime && adminInfo) {
+      let info = adminInfo;
       if (namedReady && !namedCredentialFailure && opts.fix && info.tunnel.provider !== "cloudflare-named") {
         await stopBridge(root);
         await new Promise((resolve) => setTimeout(resolve, 400));
@@ -616,12 +639,7 @@ program
       let currentUrl = info.publicUrl ?? info.tunnel.url;
       let healthy = false;
       if (currentUrl) {
-        try {
-          const response = await fetch(`${currentUrl}/health`, { signal: AbortSignal.timeout(8000) });
-          healthy = response.ok;
-        } catch {
-          healthy = false;
-        }
+        healthy = (await checkPublicHealth(currentUrl, { expectedWorkspaceId: info.workspaceId })).ok;
       }
 
       if ((!currentUrl || !healthy) && !namedCredentialFailure && opts.fix && (expectedPublic || info.tunnel.running)) {
@@ -634,11 +652,15 @@ program
             if (started.url) {
               const previousUrl = lastEndpoint?.publicUrl;
               currentUrl = started.url;
-              healthy = true;
+              const check = await checkPublicHealth(started.url, { expectedWorkspaceId: info.workspaceId });
+              healthy = check.ok;
+              if (!check.ok) report.tunnel = { ok: false, detail: check.detail };
               info = await adminFetch<AdminInfo>(runtime, "GET", "/admin/info");
-              const sameAddress =
-                previousUrl && normalizePublicUrl(previousUrl) === normalizePublicUrl(started.url);
-              results.push(sameAddress ? "已重新建立安全连接" : "已重新建立安全连接（地址已更换）");
+              if (healthy) {
+                const sameAddress =
+                  previousUrl && normalizePublicUrl(previousUrl) === normalizePublicUrl(started.url);
+                results.push(sameAddress ? "已重新建立安全连接" : "已重新建立安全连接（地址已更换）");
+              }
             }
           }
         } catch (error) {
@@ -659,7 +681,7 @@ program
         report.tunnel = { ok: true, detail: currentUrl };
         const nextMcp = mcpUrlFromPublic(currentUrl);
         const action = connectorAction(lastEndpoint?.mcpUrl, nextMcp);
-        const boundName = nextMcp
+        const boundName = nextMcp && opts.fix
           ? persistWorkspaceEndpoint({
               workspaceId: info.workspaceId,
               workspaceName: info.workspaceName,
@@ -699,9 +721,9 @@ program
       } else if (!currentUrl) {
         report.tunnel = { ok: true, detail: "未启用（本地模式）" };
       } else {
-        report.tunnel = { ok: false, detail: "公网地址无法访问" };
+        report.tunnel = report.tunnel ?? { ok: false, detail: "公网地址无法访问" };
       }
-    } else if (bridgeUnknown) {
+    } else if (runtime || bridgeUnknown) {
       report.tunnel = report.tunnel ?? { ok: false, detail: "Bridge 状态无法确认，未执行连接器修复" };
     } else if (namedCredentialFailure && namedCredential) {
       report.tunnel = {
@@ -777,7 +799,7 @@ program
             ? "固定域名需要先按上面的诊断提示处理。"
             : "仍有问题未解决，可尝试 `c2c restart --tunnel`。"
     );
-    if (!allOk || namedRepair.needed) process.exitCode = 1;
+    if (!allOk || chatgptRepair.needed || namedRepair.needed) process.exitCode = 1;
   });
 
 // ---------------------------------------------------------------- pair / unpair
@@ -940,6 +962,86 @@ workspaceCmd
     }
   });
 
+// ---------------------------------------------------------------- remote writes (local user's approval)
+
+/** Where one project stands on remote writes. The token's `workspace.write` scope is checked separately, per call. */
+function writeStatusOf(workspace: Workspace) {
+  const registered = listRegistered().some((w) => w.id === workspace.id);
+  const consent = readWriteConsent(workspace.id);
+  const projectVeto = workspace.projectConfig.allowWrite === false;
+  return {
+    workspaceId: workspace.id,
+    name: workspace.name,
+    registered,
+    consent: consent.state,
+    ...(consent.updatedAt ? { updatedAt: consent.updatedAt } : {}),
+    projectVeto,
+    remoteWritesAllowed: registered && consent.state === "enabled" && !projectVeto,
+  };
+}
+
+workspaceCmd
+  .command("write-status")
+  .description("Show whether ChatGPT may write files in this project (off until the user approves)")
+  .option("-w, --workspace <path>", "project folder (default: current directory)")
+  .option("--json", "machine-readable output", false)
+  .action((opts: { workspace?: string; json: boolean }) => {
+    try {
+      const status = writeStatusOf(new Workspace(resolveWorkspace(opts.workspace)));
+      if (opts.json) say(JSON.stringify({ ok: true, ...status }));
+      else {
+        say(`${status.name}（${status.workspaceId}）：${status.remoteWritesAllowed ? "ChatGPT 可以写文件" : "ChatGPT 不能写文件"}`);
+        say(`  已注册：${status.registered}  用户授权：${status.consent}  项目否决（.c2c.json）：${status.projectVeto}`);
+      }
+    } catch (error) {
+      handleHubError(error, opts.json);
+    }
+  });
+
+workspaceCmd
+  .command("enable-write")
+  .description("Record that the user approved ChatGPT writing files in this project (takes effect on the next call)")
+  .option("-w, --workspace <path>", "project folder (default: current directory)")
+  .option("--yes", "the user has just approved remote writes for this project", false)
+  .option("--json", "machine-readable output", false)
+  .action((opts: { workspace?: string; yes: boolean; json: boolean }) => {
+    try {
+      const workspace = new Workspace(resolveWorkspace(opts.workspace));
+      if (!listRegistered().some((w) => w.id === workspace.id)) {
+        throw new HubError("WORKSPACE_NOT_REGISTERED", "Register the project first: c2c workspace add -w <project>.");
+      }
+      if (!opts.yes) {
+        throw new HubError(
+          "CONFIRMATION_REQUIRED",
+          "Ask the user first. Re-run with --yes only after they approve ChatGPT writing files in this project."
+        );
+      }
+      setWriteConsent(workspace.id, true);
+      const status = writeStatusOf(workspace);
+      if (opts.json) say(JSON.stringify({ ok: true, ...status }));
+      else check(`已允许 ChatGPT 在 ${status.name} 写文件${status.projectVeto ? "（但 .c2c.json 的 allowWrite=false 仍然禁止）" : ""}`);
+    } catch (error) {
+      handleHubError(error, opts.json);
+    }
+  });
+
+workspaceCmd
+  .command("disable-write")
+  .description("Turn ChatGPT's file writes off for this project (takes effect on the next call)")
+  .option("-w, --workspace <path>", "project folder (default: current directory)")
+  .option("--json", "machine-readable output", false)
+  .action((opts: { workspace?: string; json: boolean }) => {
+    try {
+      const workspace = new Workspace(resolveWorkspace(opts.workspace));
+      setWriteConsent(workspace.id, false);
+      const status = writeStatusOf(workspace);
+      if (opts.json) say(JSON.stringify({ ok: true, ...status }));
+      else check(`已关闭 ChatGPT 在 ${status.name} 写文件的权限`);
+    } catch (error) {
+      handleHubError(error, opts.json);
+    }
+  });
+
 // ---------------------------------------------------------------- sandbox-allow (Codex writable_roots, macOS + Windows)
 
 acceptUnusedWorkspaceOption(
@@ -1057,6 +1159,48 @@ acceptUnusedWorkspaceOption(
 const session = program
   .command("session")
   .description("Remember the ChatGPT Project and conversation for this workspace");
+
+const chats = session.command("chats").description("Manage ChatGPT chats for an agent session");
+chats.command("list")
+  .option("-w, --workspace <path>")
+  .option("--agent-session <id>", "filter to one coding session")
+  .action((opts: { workspace?: string; agentSession?: string }) => {
+    const saved = readSession(new Workspace(resolveWorkspace(opts.workspace)).id);
+    say(JSON.stringify({ chats: listChats(saved, opts.agentSession), active: opts.agentSession ? activeChat(saved, opts.agentSession) : null }));
+  });
+chats.command("add")
+  .requiredOption("--agent-session <id>")
+  .requiredOption("--url <url>")
+  .option("--title <title>")
+  .option("--temporary", "mark a review or test chat", false)
+  .option("-w, --workspace <path>")
+  .action((opts: { workspace?: string; agentSession: string; url: string; title?: string; temporary: boolean }) => {
+    const id = new Workspace(resolveWorkspace(opts.workspace)).id;
+    writeSession(id, registerChat(readSession(id), opts.agentSession, opts.url, opts.title, opts.temporary));
+    check("已記錄並選用 ChatGPT 對話");
+  });
+chats.command("use")
+  .requiredOption("--agent-session <id>")
+  .requiredOption("--url <url>")
+  .option("-w, --workspace <path>")
+  .action((opts: { workspace?: string; agentSession: string; url: string }) => {
+    const id = new Workspace(resolveWorkspace(opts.workspace)).id;
+    const saved = readSession(id);
+    if (!listChats(saved, opts.agentSession).some((chat) => chat.url === opts.url)) throw new Error("chat is not registered in this agent session");
+    writeSession(id, { ...saved!, activeChats: { ...saved?.activeChats, [opts.agentSession]: opts.url }, url: opts.url, savedAt: new Date().toISOString() });
+    check("已切換 ChatGPT 對話");
+  });
+chats.command("forget")
+  .requiredOption("--agent-session <id>")
+  .requiredOption("--url <url>")
+  .option("-w, --workspace <path>")
+  .action((opts: { workspace?: string; agentSession: string; url: string }) => {
+    const id = new Workspace(resolveWorkspace(opts.workspace)).id;
+    const saved = readSession(id);
+    if (!saved) throw new Error("no saved chats");
+    writeSession(id, forgetChat(saved, opts.agentSession, opts.url));
+    check("已從本地清單移除；此命令不會刪除 ChatGPT 上的對話");
+  });
 
 session
   .command("get", { isDefault: true })
@@ -1380,7 +1524,7 @@ tunnelCmd
   .requiredOption("--mode <mode>", "quick or named")
   .option("-w, --workspace <path>")
   .option("--zone <domain>", "Cloudflare domain for a named hostname")
-  .option("--hostname <hostname>", "override the default c2c-<project>.<zone>")
+  .option("--hostname <hostname>", "override the default c2c-<project>.<zone> (Hub: c2c-hub-<id6>.<zone>)")
   .option("--json", "machine-readable output", false)
   .action(async (opts: { mode: string; workspace?: string; zone?: string; hostname?: string; json: boolean }) => {
     const root = resolveWorkspace(opts.workspace);

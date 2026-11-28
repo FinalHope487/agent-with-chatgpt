@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ensureDir, getStateDir, writeSecureJson } from "../config/paths.js";
+import { clearWriteConsent } from "../config/write-consent.js";
 import { Workspace } from "../workspace/manager.js";
 
 /**
@@ -40,7 +41,8 @@ export type HubErrorCode =
   | "REGISTRY_BUSY"
   | "UNSAFE_ROOT"
   | "INVALID_NAME"
-  | "NAME_TAKEN";
+  | "NAME_TAKEN"
+  | "CONFIRMATION_REQUIRED";
 
 export class HubError extends Error {
   constructor(
@@ -86,8 +88,9 @@ export function isHubRoot(root: string): boolean {
   return normCase(realOrResolved(root)) === normCase(realOrResolved(path.join(getStateDir(), "hub")));
 }
 
-export function registryFile(): string {
-  return path.join(ensureDir(path.join(getStateDir(), "registry")), "workspaces.json");
+export function registryFile(createDirectory = true): string {
+  const dir = path.join(getStateDir(), "registry");
+  return path.join(createDirectory ? ensureDir(dir) : dir, "workspaces.json");
 }
 
 function isEntry(value: unknown): value is RegisteredWorkspace {
@@ -107,7 +110,7 @@ function isEntry(value: unknown): value is RegisteredWorkspace {
 export function listRegistered(): RegisteredWorkspace[] {
   let raw: string;
   try {
-    raw = fs.readFileSync(registryFile(), "utf8");
+    raw = fs.readFileSync(registryFile(false), "utf8");
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return []; // no registry yet
@@ -270,6 +273,7 @@ export function addWorkspace(rootInput: string, opts: { name?: string } = {}): A
     }
     const entry: RegisteredWorkspace = { id: ws.id, name, root: ws.root, addedAt: new Date().toISOString() };
     save([...all, entry]);
+    clearWriteConsent(ws.id); // a project registered anew starts with writes off, whatever an earlier registration allowed
     return { workspace: entry, created: true };
   });
 }
@@ -279,6 +283,7 @@ export function removeWorkspace(nameOrId: string): RegisteredWorkspace | null {
     const found = findRegistered(nameOrId);
     if (!found) return null;
     save(listRegistered().filter((w) => w.id !== found.id));
+    clearWriteConsent(found.id);
     return found;
   });
 }

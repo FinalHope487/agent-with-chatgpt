@@ -8,7 +8,9 @@ import { startBridge, type Bridge } from "../src/bridge/server.js";
 import { Workspace, WorkspaceError } from "../src/workspace/manager.js";
 import { appendFile, createFile, deleteFile, editFile, writeFile, MAX_WRITE_BYTES } from "../src/workspace/mutation.js";
 import { DEFAULT_SCOPES, READ_ONLY_SCOPES, filterScopes } from "../src/auth/store.js";
-import { addWorkspace } from "../src/hub/registry.js";
+import { addWorkspace, removeWorkspace } from "../src/hub/registry.js";
+import { clearWriteConsent, readWriteConsent, setWriteConsent } from "../src/config/write-consent.js";
+import { getStateDir } from "../src/config/paths.js";
 import { cleanup, isolateStateDir, makeGitRepo, makeTmpDir, write } from "./helpers.js";
 
 const sha = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
@@ -35,9 +37,11 @@ function listAll(dir: string): string[] {
 
 describe("write operations", () => {
   let root: string;
+  let stateDir: string;
   let ws: Workspace;
 
   beforeEach(() => {
+    stateDir = isolateStateDir();
     root = makeTmpDir("mutation");
     write(root, "src/a.ts", "const a = 1;\nconst b = 2;\n");
     write(root, ".env", "SECRET=1\n");
@@ -45,9 +49,14 @@ describe("write operations", () => {
     write(root, ".git/config", "[core]\n");
     write(root, ".c2cignore", "private/\n");
     ws = new Workspace(root);
+    setWriteConsent(ws.id, true); // the local user approved remote writes; later tests withdraw it
   });
 
-  afterEach(() => cleanup(root));
+  afterEach(() => {
+    cleanup(root);
+    cleanup(stateDir);
+    delete process.env.C2C_STATE_DIR;
+  });
 
   it("create_file creates a new file and never creates directories", () => {
     const result = createFile(ws, "src/new.ts", "export {};\n");
@@ -205,6 +214,88 @@ describe("write operations", () => {
     expect(createFile(new Workspace(root), "src/x.ts", "x").action).toBe("create");
   });
 
+  /** One call per write tool, all aimed at files that exist (or would be created) in `root`. */
+  function writeCalls(target: Workspace): Array<[string, () => unknown]> {
+    const hash = sha(fs.readFileSync(path.join(root, "src/a.ts")));
+    return [
+      ["create_file", () => createFile(target, "src/new.ts", "x")],
+      ["write_file", () => writeFile(target, "src/a.ts", "x", hash)],
+      ["edit_file", () => editFile(target, "src/a.ts", "const a", "let a", hash)],
+      ["append_file", () => appendFile(target, "src/a.ts", "x", hash)],
+      ["delete_file", () => deleteFile(target, "src/a.ts", hash)],
+    ];
+  }
+
+  const consentPath = (id: string): string => path.join(getStateDir(), "write-consent", `${id}.json`);
+
+  it("refuses every write tool until the user approves, whatever the record looks like", () => {
+    const states: Array<[string, () => void]> = [
+      ["never asked", () => clearWriteConsent(ws.id)],
+      ["declined or revoked", () => setWriteConsent(ws.id, false)],
+      ["corrupt record", () => write(stateDir, `write-consent/${ws.id}.json`, "not json")],
+      ["record of the wrong shape", () => write(stateDir, `write-consent/${ws.id}.json`, JSON.stringify({ enabled: "yes" }))],
+      ["unreadable record", () => fs.mkdirSync(consentPath(ws.id), { recursive: true })],
+    ];
+    const before = fs.readFileSync(path.join(root, "src/a.ts"));
+    for (const [label, arrange] of states) {
+      fs.rmSync(consentPath(ws.id), { recursive: true, force: true });
+      arrange();
+      for (const [tool, call] of writeCalls(ws)) {
+        expect(codeOf(call), `${label}: ${tool}`).toBe("WRITE_NOT_ENABLED");
+      }
+      expect(fs.readFileSync(path.join(root, "src/a.ts")).equals(before), label).toBe(true);
+      expect(fs.existsSync(path.join(root, "src/new.ts")), label).toBe(false);
+    }
+  });
+
+  it("applies approval and revocation on the next call, without rebuilding the Workspace", () => {
+    expect(createFile(ws, "src/one.ts", "1").action).toBe("create");
+    setWriteConsent(ws.id, false);
+    expect(codeOf(() => createFile(ws, "src/two.ts", "2"))).toBe("WRITE_NOT_ENABLED");
+    expect(fs.existsSync(path.join(root, "src/two.ts"))).toBe(false);
+    setWriteConsent(ws.id, true);
+    expect(createFile(ws, "src/two.ts", "2").action).toBe("create");
+  });
+
+  it("keeps approval per workspace", () => {
+    const other = makeTmpDir("mutation-other");
+    try {
+      const otherWs = new Workspace(other);
+      expect(codeOf(() => createFile(otherWs, "x.txt", "x"))).toBe("WRITE_NOT_ENABLED");
+      expect(createFile(ws, "src/mine.ts", "x").action).toBe("create");
+      expect(fs.existsSync(path.join(other, "x.txt"))).toBe(false);
+    } finally {
+      cleanup(other);
+    }
+  });
+
+  it("lets the project veto win over an approval", () => {
+    expect(readWriteConsent(ws.id).state).toBe("enabled");
+    write(root, ".c2c.json", JSON.stringify({ allowWrite: false }));
+    expect(codeOf(() => createFile(new Workspace(root), "src/x.ts", "x"))).toBe("WRITE_DISABLED");
+  });
+
+  it("starts a re-registered project with writes off", () => {
+    const entry = addWorkspace(root, { name: "m" }).workspace;
+    setWriteConsent(entry.id, true);
+    expect(addWorkspace(root, { name: "m" }).created).toBe(false);
+    expect(readWriteConsent(entry.id).state).toBe("enabled"); // adding again changes nothing
+    removeWorkspace("m");
+    expect(readWriteConsent(entry.id).state).toBe("unset");
+    setWriteConsent(entry.id, true); // an approval left over from before the project was registered
+    addWorkspace(root, { name: "m" });
+    expect(readWriteConsent(entry.id).state).toBe("unset");
+  });
+
+  it("never lets a malformed id name a file: reads fail closed and writes throw", () => {
+    for (const bad of ["../x", "", "ABCDEF123456", "abc"]) {
+      expect(readWriteConsent(bad).state, bad).toBe("unreadable");
+      expect(() => setWriteConsent(bad, true), bad).toThrow();
+    }
+    expect(fs.existsSync(path.join(stateDir, "x.json"))).toBe(false);
+    expect(fs.existsSync(path.join(stateDir, "write-consent", "x.json"))).toBe(false);
+  });
+
   it.runIf(process.platform === "win32")("refuses NTFS alias spellings of protected paths", () => {
     for (const requested of [".git::$INDEX_ALLOCATION/x", ".git./config", "src/CON", "a.txt:stream"]) {
       expect(codeOf(() => createFile(ws, requested, "x")), requested).toBe("INVALID_PATH");
@@ -254,6 +345,7 @@ describe("write tools over MCP", () => {
     stateDir = isolateStateDir();
     root = makeTmpDir("mcp-write");
     makeGitRepo(root);
+    setWriteConsent(new Workspace(root).id, true);
     bridge = await startBridge({
       workspaceRoot: root,
       port: 0,
@@ -345,6 +437,34 @@ describe("write tools over MCP", () => {
     expect(badHash.isError).toBe(true);
   });
 
+  it("refuses a write-scoped token until the user approves, and honors a revoke at once", async () => {
+    const id = new Workspace(root).id;
+    const before = fs.readFileSync(path.join(root, "hello.txt"));
+    setWriteConsent(id, false);
+    try {
+      const calls: [string, Record<string, unknown>][] = [
+        ["create_file", { path: "unapproved.txt", content: "x" }],
+        ["write_file", { path: "hello.txt", content: "x", expected_sha256: sha(before) }],
+        ["edit_file", { path: "hello.txt", old_string: "Hello", new_string: "x", expected_sha256: sha(before) }],
+        ["append_file", { path: "hello.txt", content: "x", expected_sha256: sha(before) }],
+        ["delete_file", { path: "hello.txt", expected_sha256: sha(before) }],
+      ];
+      for (const [name, args] of calls) {
+        const result = await writer.callTool({ name, arguments: args });
+        expect(result.isError, name).toBe(true);
+        expect(JSON.parse(text(result)).error, name).toBe("WRITE_NOT_ENABLED");
+        expect(text(result), name).not.toContain(root);
+      }
+      expect(fs.readFileSync(path.join(root, "hello.txt")).equals(before)).toBe(true);
+      expect(fs.existsSync(path.join(root, "unapproved.txt"))).toBe(false);
+    } finally {
+      setWriteConsent(id, true);
+    }
+    const again = await writer.callTool({ name: "create_file", arguments: { path: "approved-again.txt", content: "x" } });
+    expect(again.isError).toBeFalsy();
+    fs.rmSync(path.join(root, "approved-again.txt"));
+  });
+
   it("does not expose a test runner", async () => {
     const { tools } = await writer.listTools();
     expect(tools.map((tool) => tool.name)).not.toContain("run_tests");
@@ -355,6 +475,7 @@ describe("write tools in hub mode", () => {
   let stateDir: string;
   let open: string;
   let locked: string;
+  let unapproved: string;
   let bridge: Bridge;
   let client: Client;
 
@@ -367,8 +488,13 @@ describe("write tools in hub mode", () => {
     write(open, "f.txt", "open\n");
     write(locked, "f.txt", "locked\n");
     write(locked, ".c2c.json", JSON.stringify({ allowWrite: false }));
-    addWorkspace(open, { name: "open" });
-    addWorkspace(locked, { name: "locked" });
+    unapproved = makeTmpDir("hub-unapproved");
+    write(unapproved, "f.txt", "unapproved\n");
+    const openId = addWorkspace(open, { name: "open" }).workspace.id;
+    const lockedId = addWorkspace(locked, { name: "locked" }).workspace.id;
+    addWorkspace(unapproved, { name: "unapproved" });
+    setWriteConsent(openId, true);
+    setWriteConsent(lockedId, true); // approved, but the project's own veto still applies
     const { hubRoot } = await import("../src/hub/registry.js");
     bridge = await startBridge({
       workspaceRoot: hubRoot(),
@@ -391,8 +517,33 @@ describe("write tools in hub mode", () => {
   afterAll(async () => {
     await client.close();
     await bridge.close();
-    for (const dir of [open, locked, stateDir]) cleanup(dir);
+    for (const dir of [open, locked, unapproved, stateDir]) cleanup(dir);
     delete process.env.C2C_STATE_DIR;
+  });
+
+  it("writes only in workspaces the user approved, and a revoke applies at once", async () => {
+    const refused = await client.callTool({
+      name: "create_file",
+      arguments: { workspace: "unapproved", path: "new.txt", content: "x" },
+    });
+    expect(JSON.parse(text(refused)).error).toBe("WRITE_NOT_ENABLED");
+    expect(fs.existsSync(path.join(unapproved, "new.txt"))).toBe(false);
+
+    const { workspace } = addWorkspace(unapproved, { name: "unapproved" });
+    setWriteConsent(workspace.id, true);
+    const allowed = await client.callTool({
+      name: "create_file",
+      arguments: { workspace: "unapproved", path: "new.txt", content: "x" },
+    });
+    expect(allowed.isError).toBeFalsy();
+
+    setWriteConsent(workspace.id, false); // no restart, no new connection
+    const revoked = await client.callTool({
+      name: "append_file",
+      arguments: { workspace: "unapproved", path: "new.txt", content: "y", expected_sha256: sha("x") },
+    });
+    expect(JSON.parse(text(revoked)).error).toBe("WRITE_NOT_ENABLED");
+    expect(fs.readFileSync(path.join(unapproved, "new.txt"), "utf8")).toBe("x");
   });
 
   it("checks writes per workspace, not per token", async () => {
