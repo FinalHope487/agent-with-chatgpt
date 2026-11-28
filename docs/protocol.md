@@ -1,12 +1,13 @@
 # C2C Agent Protocol
 
-Control plane: Computer Use (tiny structured messages typed into the ChatGPT UI).
+Control plane: the agent's supported built-in ChatGPT browser (structured messages typed into the ChatGPT UI).
 Data plane: MCP (ChatGPT pulls files, diffs, search results itself).
 
 Never mix the two: control messages carry state, never content.
 
 The MCP connector also exposes scoped file-mutation tools (`create_file`,
-`write_file`, `edit_file`, `append_file`, `delete_file`; see `docs/security.md`).
+`write_file`, `edit_file`, `append_file`, `delete_file` and `edit_document` for
+DOCX; see `docs/security.md`).
 They work only in a workspace whose user approved remote writes, and what the
 connector can do is not what this protocol permits by default: PLAN and REVIEW do
 not mutate files. Agent owns every file change, command, test and commit, and
@@ -49,6 +50,11 @@ Local checkpoint values (session only):
 | `EXECUTED_SENT` | EXECUTED typed; waiting for review |
 | `DONE` / `BLOCKED` | Terminal; DONE should `--clear-checkpoint` |
 
+Chats are owned per coding-agent session, but the checkpoint is stored once per
+workspace, and concurrent tasks are not isolated. Before resuming one, verify
+that its task ID and chat URL belong to the current task; never auto-resume
+another task's or conversation's checkpoint.
+
 Legacy sessions without a checkpoint keep the old loop. The first normal
 iteration after this version writes a checkpoint automatically.
 
@@ -58,7 +64,10 @@ just to resume.
 ## Message format
 
 Every control message starts with `[C2C]` and key-value headers, then sections.
-Keep messages < 1 KB. No diffs, no logs, no file bodies.
+Keep Agent → ChatGPT messages < 1 KB. ChatGPT replies must be as detailed as the
+plan or review needs. Agent → ChatGPT messages never paste diffs, logs or file
+bodies, except the minimal source lines needed to report an anchor mismatch.
+ChatGPT may include proposed edits and new-file contents in PLAN replies.
 
 ### INIT (Agent → ChatGPT)
 
@@ -213,8 +222,12 @@ Independently review iteration 4 via git_diff and reply PLAN or DONE.
 Two independent gates; both must hold.
 
 1. **Local approval (enforced by the bridge).** The user approves remote writes once per
-   workspace (`c2c workspace enable-write -w <project> --yes`). Until then every write
-   tool returns `WRITE_NOT_ENABLED`, whatever the token's scopes. The record is read on
+   workspace (`c2c workspace enable-write -w <project> --yes`, run only after the user
+   approves). A write call passes these checks in order, and an earlier failure
+   returns its own error: authenticated `workspace.write` scope
+   (`INSUFFICIENT_SCOPE`), workspace resolution, project policy
+   (`WRITE_DISABLED`), local approval (`WRITE_NOT_ENABLED`), then path and hash
+   checks. The record is read on
    every call, so enabling or disabling needs no restart. `"allowWrite": false` in
    `.c2c.json` vetoes it. Removing a project, or registering it anew, resets the approval.
 2. **An explicit request (protocol rule).** By default ChatGPT only plans and reviews.
@@ -241,7 +254,9 @@ the first gate. An approval is not a request, and one request is not a standing 
 
 One connector serves every project registered with `c2c workspace add`. The
 `WORKSPACE:` line carries the registry name; ChatGPT copies it into the
-`workspace` argument of each MCP tool. With several projects registered, a missing
+`workspace` argument of each workspace-targeted MCP tool. `list_workspaces` takes
+no arguments and returns an empty list when nothing is registered; workspace-targeted
+tools then return `NO_WORKSPACES`. With several projects registered, a missing
 name is answered with `WORKSPACE_REQUIRED` and an unknown one with
 `WORKSPACE_NOT_REGISTERED`, both listing the valid names, never with another
 project's data. With exactly one project registered the argument may be omitted.
@@ -292,7 +307,9 @@ Rules:
 14. Only if this connector has a list_workspaces tool (hub mode): it serves
     several registered workspaces, so every tool call must pass the
     "workspace" argument set to the WORKSPACE line of the latest control
-    message (call list_workspaces if unsure). Never read another workspace
+    message on each workspace-targeted tool. list_workspaces itself takes no
+    workspace argument (call it if unsure; with nothing registered, tools
+    report NO_WORKSPACES). Never read another workspace
     to answer a question about this one. A single-workspace connector has
     no such argument.
 15. The connector may expose file mutation tools. By default Agent owns all file
@@ -317,7 +334,7 @@ You are the planning and review layer for one local workspace. Agent executes.
 This Project is bound only to:
 - Workspace name: {{workspace_name}}
 - Workspace id: {{workspace_id}}
-- Hub connector only (it has list_workspaces): pass workspace="{{workspace_name}}" on every tool call
+- Hub connector only (it has list_workspaces): pass workspace="{{workspace_name}}" on every workspace-targeted tool call (list_workspaces takes none)
 - Kind: {{project_type}} ({{languages}} / {{frameworks}})
 - Connector (use this one only): {{connector_name}}
 

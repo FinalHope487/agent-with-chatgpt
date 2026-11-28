@@ -73,7 +73,7 @@ relationships, fields (w:instrText, w:fldSimple) and altChunk.
 | `UNSUPPORTED_DOCUMENT` | Not DOCX; select a supported file |
 | `DOCUMENT_PYTHON_UNAVAILABLE` | Python could not start; check executable or C2C_PYTHON_PATH locally |
 | `DOCUMENT_LXML_UNAVAILABLE` | lxml import failed; install locally in selected Python or select one with lxml |
-| `DOCUMENT_WORD_UNAVAILABLE` | PowerShell or Word startup failed; check local installation |
+| `DOCUMENT_WORD_UNAVAILABLE` | PowerShell could not start, or a recognized Word COM startup error (other Word failures are `DOCUMENT_WORKER_FAILED`); check local installation |
 | `DOCUMENT_RENDER_UNSUPPORTED` | Not Windows; use Windows with Word for editing/rendering |
 | `DOCUMENT_PDFTOPPM_UNAVAILABLE` | pdftoppm could not start; check Poppler or C2C_PDFTOPPM_PATH locally |
 | `DOCUMENT_WORKER_TIMEOUT` | Worker timed out; inspect diagnostics and document complexity |

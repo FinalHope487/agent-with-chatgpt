@@ -29,10 +29,10 @@ Install "Agent with ChatGPT" on this machine. Do every step yourself, in order, 
 3. Clone https://github.com/FinalHope487/agent-with-chatgpt into ~/agent-with-chatgpt. If the folder already exists, first check that it is this repository and run "git status --short". If it is clean, run "git pull --ff-only". If it has local changes or is a different repository, stop and tell me why. Never overwrite or discard existing files.
 4. Inside that folder run "corepack pnpm install" and then "corepack pnpm build". If either fails, stop and show me the error.
 5. Copy the whole folder skill/agents-with-chatgpt/ to AGENT_HOME/skills/agents-with-chatgpt/ (replace the old copy if there is one). Then open the reference file for you: references/codex-with-chatgpt.md if you are Codex, references/claude-with-chatgpt.md if you are Claude Code (inside that copied folder). Replace the text <ACTUAL_CHECKOUT_PATH> in it with the absolute path of the cloned folder.
-6. Read AGENT_HOME/skills/agents-with-chatgpt/SKILL.md, then the reference file from step 5, and carry out its "Workflow: first-time setup" exactly as written for my current project. Use the single shared hub connection. Never create a separate connector for this project.
+6. Read AGENT_HOME/skills/agents-with-chatgpt/SKILL.md, then the reference file from step 5. First follow its "Resolve existing Hub state". Carry out "Workflow: first-time setup" exactly as written only if that Hub actually needs it; otherwise reuse the existing Hub, register my current project and bind this chat. Use the single shared hub connection. Never create a separate connector for this project.
 7. Ask me only for things you cannot do yourself: logging in to ChatGPT or Cloudflare, a CAPTCHA, 2FA, a consent screen, or a choice the setup asks for. Give me one action at a time. Never say a browser step is done unless you checked it.
 8. Once the setup works, if the file AGENT_HOME/agents-with-chatgpt-involvement.md does not exist, read references/involvement-setup.md in the installed Skill folder and run that short interview with me once. If the file exists, skip this step.
-9. Finish with this checklist, each line PASS or FAIL: build OK, Skill installed, ChatGPT connected, file-read test. For the file-read test write down the workspaceId returned by "workspace add" and the workspaceId ChatGPT returned from workspace_info after reading a top-level file of my project; PASS only if they are identical. If any line is FAIL, say the install is not complete and why.
+9. Finish with this checklist, each line PASS or FAIL: build OK, Skill installed, ChatGPT connected, file-read test. For the file-read test write down workspace.id returned by "workspace add --json" and the workspaceId ChatGPT returned from workspace_info after reading a top-level file of my project; PASS only if they are identical. If any line is FAIL, say the install is not complete and why.
 ```
 
 That's the whole install. Afterwards, tell your agent:
@@ -74,7 +74,7 @@ c2c workspace add -w <project-path> --json
 c2c doctor -w hub --json
 ```
 
-`c2c` is this repo's CLI. Without a global command, run `node "<checkout>/bin/c2c.js" <command>`. Your agent does this for you.
+`c2c` is this repo's CLI. Without a global command, run `node "<checkout>/bin/c2c.js" <command>`. Your agent does this for you. If doctor reports `chatgptRepair.needed: true`, keep that report and follow the Skill's reconnect workflow before resuming work; a later `needed: false` does not cancel an unfinished repair.
 
 **Connection choice.** A Cloudflare Quick Tunnel needs no domain, but its address changes when it restarts, and then the ChatGPT connector must be recreated. A domain whose DNS is on Cloudflare gives a fixed address and fewer repairs (`c2c prefs set --default-zone <domain>`, once). The fixed domain is optional.
 
@@ -91,7 +91,7 @@ Update "Agent with ChatGPT". Follow these steps in order.
 2. Read AGENT_HOME/skills/agents-with-chatgpt/SKILL.md and your reference file in that folder. The line "checkout lives at:" in the reference gives the repo folder (the checkout). Do not clone another copy.
 3. Run "git status --short" in the checkout. If it has local changes, preserve them. If you cannot safely preserve and restore them, stop and tell me.
 4. Follow the reference's "Workflow: update" exactly. If you use "git stash", run "git stash pop" afterwards and check "git status --short" again before you claim success. Never reset or clean away my changes.
-5. Run: node "<checkout>/bin/c2c.js" update-check --force --json. Tell me the version and report PASS or FAIL for the update. List any step that did not finish.
+5. Run: node "<checkout>/bin/c2c.js" update-check --force --json. Tell me the version and report PASS or FAIL for the update; report PASS only if every step succeeded, and say it is up to date only if the result has checked: true and updateAvailable: false. List any step that did not finish.
 ```
 
 If something misbehaves, update first, then see [Troubleshooting](docs/troubleshooting.md).
@@ -107,7 +107,7 @@ The install asks you these questions once. You can also say **"Set up ChatGPT in
 - **Controlled file writes.** The connector offers six write tools: five text-file tools (`create_file`, `write_file`, `edit_file`, `append_file`, `delete_file`) and `edit_document` for DOCX. They need the `workspace.write` OAuth scope, which a new authorization gets by default when the client does not request explicit scopes (an explicit scope request may omit write permission). Changing an existing file also needs the SHA-256 of its current content, so a stale write is refused; `.git`, `.c2c.json` and `.c2cignore` are protected. This is not a cross-process lock.
 - **Document access.** Read and make limited edits to trusted `.docx` files using local Python with lxml. Editing and page rendering also need Windows and Microsoft Word; page rendering additionally needs Poppler.
   Dependencies are never installed automatically. See [Document access](docs/document-access.md).
-- **Off until you approve.** Remote writes are off in every project until you approve them with `c2c workspace enable-write`; your agent asks you the first time you want ChatGPT to edit files. `c2c workspace write-status` shows the state and `c2c workspace disable-write` turns it off again, with no restart. Set `"allowWrite": false` in a project's `.c2c.json` to forbid writes outright; the file is write-protected, so only you can change it. Tokens issued before write support existed stay read-only until you authorize again.
+- **Off until you approve.** Remote writes are off in every project until you approve them; the command is `c2c workspace enable-write -w <project> --yes`, which your agent runs only after you approve; your agent asks you the first time you want ChatGPT to edit files. `c2c workspace write-status` shows the state and `c2c workspace disable-write` turns it off again, with no restart. Set `"allowWrite": false` in a project's `.c2c.json` to forbid writes outright; the file is write-protected, so only you can change it. Tokens issued before write support existed stay read-only until you authorize again.
 - **No command execution.** The server has no shell, test-runner, package-install or git-commit tool.
 - **Your agent executes.** By default ChatGPT plans and reviews while edits, commands, tests and commits happen locally; ChatGPT writes only when you explicitly ask it to. The approval above is enforced by the bridge, but whether a particular write was requested is a convention the Skill follows, not enforcement: to guarantee read-only access, leave writes off.
 - **Authorized.** The public connection needs OAuth and a one-time pairing code. Tokens are stored only as hashes.

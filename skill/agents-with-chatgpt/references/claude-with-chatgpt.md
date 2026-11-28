@@ -33,7 +33,8 @@ explicitly asks ChatGPT to make a specific file change, hand it that change
    field labels/values the user must enter, without explaining internals.
 3. The pairing code is the ONLY credential you may ever type into a browser.
    Never touch OAuth tokens, cookies, or session storage.
-4. If something fails, run `c2c doctor -w hub` and repair silently. Only involve the user
+4. If something fails, follow **Resolve existing Hub state**, then run
+   `c2c doctor -w hub` and repair silently. Only involve the user
    for logins, CAPTCHA, 2FA, explicit consent screens, or **guided manual
    ChatGPT setup** below — and then give them ONE action.
    Before the first ChatGPT connection on this machine, `c2c prefs --json`:
@@ -100,12 +101,17 @@ explicitly asks ChatGPT to make a specific file change, hand it that change
    - `report.stateDir.ok` is not true (state-dir write failed, EPERM — Golden rule 7)
    - this workspace used to have a public URL and the tunnel is down
    - `chatgptRepair.needed` is true (fix the connector first, then doctor again)
-   - `namedRepair.needed` is true (user must log in to Cloudflare, then doctor again.
+   - `namedRepair.needed` is true (follow `namedRepair.userMessage` and the
+     diagnostic — Cloudflare login or credential recovery — then doctor again.
      Do not Delete the ChatGPT connector — the address did not change)
    - `report.bridge` says 状态无法确认: the local bridge may still be running.
      Do not `c2c start -w hub`, do not Delete the connector, do not treat it as
      `chatgptRepair`. Wait and run doctor again.
-   If doctor is already green and `chatgptRepair.needed` is false, do not
+   For every doctor run, keep any pending connector repair report until the
+   reconnect workflow and the Workspace check succeed; a later
+   `chatgptRepair.needed: false` does not cancel a pending repair.
+   If doctor is already green, `chatgptRepair.needed` is false and no connector
+   repair is pending, do not
    `c2c restart -w hub`, do not start a second tunnel, and do not Delete the
    connector. ChatGPT/browser-only errors are not permission to churn the
    public address.
@@ -153,17 +159,21 @@ set; in a deferred-tools session load them first with ToolSearch
    - 新对话 (long-chat only, and only if no saved chat): `https://chatgpt.com/`
    - Unbound Project: use the Projects sidebar and links as described in **Bind Project**.
      Use https://chatgpt.com/ if a landing page is needed to reach the sidebar.
-   - Saved C2C chat: `conversation.chatUrl` / `session.url` (long-chat, or
-     the chat already bound in THIS Claude conversation)
+   - Saved C2C chat: this agent session's active chat from
+     `c2c session chats list -w <ws> --agent-session <id>` (see **Coding session
+     chat ownership**), or the chat already bound in THIS Claude conversation
    - Saved Project collection: `conversation.projectUrl`
      (`https://chatgpt.com/g/g-p-…/project`)
    Never click Reconnect / Refresh on an existing connector. The old address is
    dead and that page hangs on "This site cannot be reached". When the address
-   changed: Delete THIS workspace's `connectorName` only, then create it again
+   changed (and the conditions in **reconnect after address reclaim** hold):
+   Delete only the Hub connector named `connectorName` (after verifying that it
+   belongs to this Hub, not by name alone), then create it again
    via 加插件 (same name, new Server URL). Do not put that public
    address into Project instructions — write the connector **name** only.
 
-5. **Do not wait for 8 tools** on the settings page. "Connected" / authorize
+5. **Do not wait for a particular tool count** on the settings page (the
+   Workspace check confirms the connection). "Connected" / authorize
    success / pairing accepted is enough. Confirm tools in the conversation with
    `workspace_info`.
 
@@ -191,7 +201,8 @@ set; in a deferred-tools session load them first with ToolSearch
    A collection or chat page that shows only `Retry` / `重试` is a navigation
    error, not generation and not a pairing failure. Reuse the same tab.
    Try Retry once. If it stays Retry-only, `navigate` to the last working chat
-   URL from this conversation (or `session.url` if that is the only saved chat),
+   URL from this conversation (or this agent session's active chat from
+   `c2c session chats list`),
    then click the on-page `Open … project` / `打开“… ”项目` link — that same-site
    hop is allowed.
    On the collection, require the project chat list and new-chat composer
@@ -311,9 +322,11 @@ There is ONE bridge, ONE tunnel hostname and ONE ChatGPT connector
 (`Agent with ChatGPT · hub` by default for a new connector;
 always use the exact `connectorName` returned by the CLI,
 including any existing legacy name) for the whole machine. Projects are made visible to it
-with a registry (allowlist). Nothing about a project is set up in ChatGPT.
+with a registry (allowlist). No registered project needs its own connector or OAuth authorization (Project mode
+still binds a ChatGPT Project and its conversation).
 The shared access covers reading every registered project. Writing is off for each
-project until the user approves it (`c2c workspace enable-write`), and a project's
+project until the user approves it (`c2c workspace enable-write -w <project> --yes`,
+run only after that approval), and a project's
 `.c2c.json` with `"allowWrite": false` still vetoes it. Register only projects you
 are willing to expose together.
 
@@ -327,18 +340,24 @@ are willing to expose together.
 Every workflow below that says `-w <workspace>` or `-w <ws>` for a server-side command
 means `-w hub`; per-project commands keep the project root.
 
-**Every task, before anything else (cheap, idempotent)**
+**Every task, after resolving the Hub state and running the daily update check (cheap, idempotent)**
 
 1. `c2c workspace add -w <project> --json` — registers the project. Use the returned
    `workspace.name` as WORKSPACE below. Takes effect immediately; no restart.
 2. `c2c doctor -w hub --json` — starts the bridge and restores the tunnel when needed.
    It fails (`registered`) while no project is registered or the registry file is unreadable.
+   Keep and act on this run's repair report before running doctor again. If
+   `chatgptRepair.needed` is true, finish the reconnect workflow and the Workspace
+   check; a later doctor returning `needed: false` does not cancel it.
 
 **WORKSPACE.** Every control message (INIT, EXECUTED, HANDOFF) carries a
 `WORKSPACE: <name>` line, and the boot prompt tells ChatGPT to pass
-`workspace="<name>"` on every tool call. ChatGPT chats are still one per project
-(`c2c session -w <project>`), so a new Claude session, a new project or a new ChatGPT
-chat never needs a new connector, a new pairing code or a login.
+`workspace="<name>"` on every workspace-targeted tool call (`list_workspaces`
+takes no workspace argument; with nothing registered, tools report
+`NO_WORKSPACES`). Chat ownership is per coding-agent session, with history grouped
+by workspace (`c2c session chats list -w <project>`). A new Claude session normally
+starts its own chat; neither that, a new project nor a new ChatGPT chat needs a
+new connector, a new pairing code or a login.
 
 **Workspace check.** Every gate in this Skill that says "the **Workspace check**" means: the
 reply to the `workspace_info` message (setup step 6 has the text) shows a `workspaceId`
@@ -356,9 +375,28 @@ Revoking one project: `c2c workspace remove <name>`. Revoking everything:
 The old per-project connectors (`Claude with ChatGPT · <project>`) are legacy;
 leave them alone unless the user asks to delete them.
 
+## Resolve existing Hub state
+
+Before workspace registration, repair or any setup prompt, identify the existing
+Hub and use one verified state directory for all C2C commands in this task. While
+comparing candidates use only `c2c workspace list --json` and
+`c2c prefs --json`, setting `C2C_STATE_DIR` for the command session only:
+`c2c state-dir` and `c2c tunnel status -w hub` can create files, so run them only
+after the Hub is identified. Use registry roots or a workspace ID returned by the
+connected Hub to confirm the match. If several candidates remain plausible, or
+the user reports prior setup and the matching state cannot be read, report the
+lookup problem and resolve which Hub to use before configuring anything.
+
+On the verified Hub, keep any saved setup mode and address preference. If
+`needsChoice` is false, skip the address choice. If the Hub is already
+connected, skip first-time configuration even if it has no saved setup mode. A
+missing workspace registration only requires registering that workspace when
+authorized, a missing `projectUrl` in Project mode only **Bind Project**, and a
+missing chat only chat selection after the Project check.
+
 ## Daily update check
 
-At the START of every workflow below (before anything else), run
+At the START of every workflow below, after **Resolve existing Hub state**, run
 `c2c update-check --json` (do not pass `-w`; it is cheap / cached; never mention
 it unless an update exists).
 
@@ -371,14 +409,24 @@ it unless an update exists).
 
 Inside the checkout directory (see Locations):
 
-1. `git pull --ff-only` (if it fails due to local edits: `git stash && git pull --ff-only`).
+1. Check `git status --short` and preserve local changes. Run
+   `git pull --ff-only`. If local edits block it, record that you are stashing,
+   `git stash`, pull with `--ff-only`, restore the stash and verify the result; on
+   any conflict stop and report without discarding anything.
 2. `corepack pnpm install && corepack pnpm build`.
 3. Re-install the Skill: copy the whole `skill/agents-with-chatgpt/` folder to
    `<claude-home>/skills/agents-with-chatgpt/`, then fix the "checkout lives at:"
    line in `references/claude-with-chatgpt.md` to the actual checkout path.
-4. `c2c restart -w hub` so the bridge runs the new code, then
-   `c2c update-check --force --json` to refresh the cache (should now report up to date).
-5. Tell the user "✓ 已更新到最新版本" — then resume whatever task triggered this.
+4. `c2c restart -w hub` so the bridge runs the new code. Restart does not restore
+   the public connection by default: run `c2c doctor -w hub --json` and finish any
+   required connector repair before resuming a C2C task. Then run
+   `c2c update-check --force --json` to refresh the cache. Claim "up to date" only
+   when it returns `checked: true` and `updateAvailable: false`; report the update
+   complete only if the pull, install, build, Skill copy and restart all succeeded.
+5. Report the actual result. Say "✓ 已更新到最新版本" only if every step succeeded
+   and the forced check returned `checked: true` and `updateAvailable: false`;
+   otherwise say whether the update failed or the remote version could not be
+   verified. Then resume whatever task triggered this.
    (The updated SKILL.md takes effect from the next Claude session; that's expected.)
 
 Updating the Skill files changes neither existing ChatGPT Project instructions nor
@@ -390,13 +438,13 @@ text, so ChatGPT refuses writes until the paragraph is replaced. Do not recreate
 instructions for this. A project registered before this version has remote writes off
 until the user approves them (`c2c workspace enable-write`).
 
-## Connection choice (once per workspace)
+## Connection choice (once per Hub)
 
-Ask this **before** the public address exists (`c2c setup -w hub` / first `doctor --fix`
-that starts a tunnel). Do not mention tunnels, wrangler, DNS, or hostnames.
+Ask this **before** the public address exists (`c2c setup -w hub` / the first
+`c2c doctor -w hub` that starts or restores a tunnel). Do not mention tunnels, wrangler, DNS, or hostnames.
 Speak only of 临时地址 / 固定域名 / 登录 Cloudflare.
 
-1. `c2c tunnel status -w hub --json`
+1. Follow **Resolve existing Hub state**, then run `c2c tunnel status -w hub --json`.
 2. If `needsChoice` is false: do not ask again.
 2b. If `needsChoice` is true and `defaultChoice` is not null (the user saved a
    machine-wide fixed domain with `c2c prefs set --default-zone`): do NOT ask.
@@ -422,8 +470,8 @@ Speak only of 临时地址 / 固定域名 / 登录 Cloudflare.
 
 - **Same workspace, new Claude session:** nothing to set up. The Skill is global,
   and tokens, connector, tunnel and saved chat live in the C2C state directory.
-  Run the daily check, `c2c doctor -w hub --json` (it restarts the bridge and
-  tunnel), then continue with **Workflow: coding task**. Never re-pair or
+  Follow **Resolve existing Hub state**, run the daily check, then continue with
+  **Workflow: coding task**, keeping any pending repair report. Never re-pair or
   recreate the connector unless doctor's `chatgptRepair.needed` says so.
 - **A different workspace (new project folder):** the hub already serves it once it is
   registered: `c2c workspace add -w <project> --json`, then the usual daily check. No new
@@ -436,6 +484,10 @@ Speak only of 临时地址 / 固定域名 / 登录 Cloudflare.
 
 ## Workflow: first-time setup（"使用 Claude with ChatGPT 完成首次配置"）
 
+Use this workflow only after **Resolve existing Hub state** confirms that the Hub
+itself needs first-time configuration. For an existing Hub, continue with
+workspace registration, repair or **Bind Project**, according to its state.
+
 1. Detect prerequisites yourself: `node --version` (>= 20), and check `cloudflared`.
    - If cloudflared is missing on macOS run `brew install cloudflared`; on Windows use
      `winget install Cloudflare.cloudflared`. Do this yourself; don't ask.
@@ -444,8 +496,11 @@ Speak only of 临时地址 / 固定域名 / 登录 Cloudflare.
    If the CLI cannot write its state directory (EPERM), follow Golden rule 7.
    → returns `{ mcpUrl, pairingCode, workspaceName, connectorName, ... }`. In hub mode
    `workspaceName` is the placeholder `hub`, not a project: use WORKSPACE for anything about a project.
-   `connectorName` is this workspace's plugin title (legacy installs stay
-   `Claude with ChatGPT`; additional workspaces get `Claude with ChatGPT · <name>`).
+   `connectorName` is the Hub's single connector title: use the exact value the CLI
+   returns. A new Hub normally gets `Agent with ChatGPT · hub`; a stored name is
+   preserved, and an old endpoint record without a name uses the legacy
+   `Codex with ChatGPT`. Registering another project creates no connector.
+   `setup` also generates an initial pairing code: do not use or show it.
    Pairing codes expire in ~5 minutes. Do not mint one until the ChatGPT
    Authorize / pairing form is on screen: run `c2c pair -w hub --json` then type
    that code immediately. Doctor does not pre-mint a code.
@@ -468,14 +523,19 @@ Speak only of 临时地址 / 固定域名 / 登录 Cloudflare.
      opened without it (verified 2026-10-24). Only if creating the connector
      fails saying developer mode is required: find the setting, enable it, save
      `c2c prefs set --developer-mode` (never record it as off), and retry create.
-   - 已有该 `connectorName`: `https://chatgpt.com/plugins` — Delete it (never
-     Reconnect). Then open 加插件 (below).
+   - 已有该 `connectorName`: inspect it at `https://chatgpt.com/plugins` and apply
+     the ownership check below before deleting anything (never Reconnect).
    - 还没有 / 刚删掉: `https://chatgpt.com/plugins` (新增 → 新增自訂 MCP 伺服器)
      Operate ONLY on `connectorName` from step 3:
-      - If that exact name exists: Delete it, then create it again. Never
+      - A matching name alone does not prove the connector belongs to this Hub
+        (another Hub can use the same default name). Before deleting, verify it
+        through its known server URL and the verified Hub identity; if ownership
+        is uncertain, do not delete it.
+      - If that exact name exists and belongs to this Hub: Delete it, then create it again. Never
         Reconnect, never edit-in-place, never open the old Server URL.
       - If it does not exist: create one with that exact name.
-      - Never rename, delete, or edit a connector that belongs to another workspace.
+      - Never rename, delete, or edit a connector that belongs to another Hub or a
+        legacy standalone install.
       - Description: `Securely connect ChatGPT to the current Claude workspace for planning and review.`
       - Server URL: the `mcpUrl` from step 3
       - Authentication: OAuth
@@ -490,7 +550,7 @@ Speak only of 临时地址 / 固定域名 / 登录 Cloudflare.
    in long-chat). Confirm Chat mode per **Browser** §8 (if it is Work,
    open a new Chat conversation instead). Send the boot prompt from
    `docs/protocol.md` §Boot Prompt, then (same chat) send:
-   `Use the "<connectorName>" connector: call list_workspaces, then call workspace_info with workspace="<WORKSPACE>" and read a top-level file. Reply with the workspaceName and the workspaceId.`
+   `Use the "<connectorName>" connector: call list_workspaces (no arguments), then call workspace_info with workspace="<WORKSPACE>" and read a top-level file. Reply with the workspaceName and the workspaceId.`
    (`<WORKSPACE>` is the `workspace.name` from `c2c workspace add`; see **Hub mode**.)
    Confirm the reply passes the **Workspace check** (wait per **Browser** §9).
    Only then save the chat URL with `c2c session set` (see Conversation
@@ -511,8 +571,8 @@ Ready.
 
 A new authorization includes the `workspace.write` scope by default when the client
 requests no explicit scopes (an explicit request may omit it), but remote writes stay
-off in every project until the user approves them with `c2c workspace enable-write`
-(**Workflow: writes by ChatGPT**). Keep every edit with you unless the user explicitly
+off in every project until the user approves them (`c2c workspace enable-write
+-w <project> --yes`, run only after that approval; **Workflow: writes by ChatGPT**). Keep every edit with you unless the user explicitly
 asks ChatGPT to make a change. A project can also veto writes with `"allowWrite": false`
 in its `.c2c.json` (edit it locally; remote writes cannot touch that file). Tokens
 issued before the scope existed stay read-only: do not re-pair or recreate the
@@ -547,7 +607,9 @@ next action:
    connector later says it is required, ask them to find and enable it, then
    `c2c prefs set --developer-mode`.
 2. Ask them to open `https://chatgpt.com/plugins`. If the exact `connectorName`
-   exists, delete only that connector. Never ask them to touch another workspace's connector.
+   exists and you have verified (by its known server URL and the Hub identity, not
+   the name alone) that it belongs to this Hub, delete only that connector; if
+   ownership is uncertain, delete nothing. Never ask them to touch another Hub's or a legacy standalone connector.
 3. Ask them to open
    `https://chatgpt.com/plugins` (新增 → 新增自訂 MCP 伺服器)
    and create the exact `connectorName` with:
@@ -580,15 +642,19 @@ At the first ChatGPT use in each new coding-agent session, assign a stable agent
 
 Use `c2c session chats list -w <ws>` to inspect every recorded chat in this project, or add `--agent-session <id>` for this session. To revisit a previous chat in this session, use `c2c session chats use -w <ws> --agent-session <id> --url <url>` and navigate to that URL. A chat owned by another session can be viewed read-only from the project list, but do not silently take over its active pointer.
 
-For **every read-only review**, create a fresh ordinary ChatGPT chat through the available ChatGPT browser/tool interface. Record it with `c2c session chats add -w <ws> --agent-session <id> --url <url> --temporary`. Preserve the prior active URL before adding it. After the review, delete the temporary conversation **in ChatGPT**. In Codex desktop, find its exact conversation ID with `list_threads` (`source: "chatgpt"`), then use `delete_thread` (`source: "chatgpt"`, exact ID); otherwise use the chat UI. Verify it disappeared. The user has explicitly requested deletion of these read-only review chats. Only then run `c2c session chats forget -w <ws> --agent-session <id> --url <url>` and restore the previous chat with `chats use`. `forget` only removes local metadata and must never be reported as remote deletion. If remote deletion is unavailable or fails, report the limitation and keep the record so the user can delete it later. Do not use ChatGPT Temporary Chat mode because it cannot serve as a tracked, revisitable chat.
+For **every read-only review**, create a fresh ordinary ChatGPT chat through the available ChatGPT browser/tool interface. Record it with `c2c session chats add -w <ws> --agent-session <id> --url <url> --temporary`. Preserve the prior active URL before adding it. After the review, delete the temporary conversation **in ChatGPT** through the supported Claude browser interface, and verify it disappeared. The user has explicitly requested deletion of these read-only review chats. Only then run `c2c session chats forget -w <ws> --agent-session <id> --url <url>` and restore the previous chat with `chats use`. `forget` only removes local metadata and must never be reported as remote deletion. If remote deletion is unavailable or fails, report the limitation and keep the record so the user can delete it later. Do not use ChatGPT Temporary Chat mode because it cannot serve as a tracked, revisitable chat.
 
 ### long-chat (do not rewrite this path)
 
 One active ChatGPT conversation per coding-agent session; see Coding session chat ownership above.
 
-- **Find it**: if `conversation.reuseSavedChat` and `conversation.chatUrl`,
+- **Find it**: take this agent session's active chat from
+  `c2c session chats list -w <ws> --agent-session <id>` (never the workspace-wide
+  `session.url` / `conversation.chatUrl`). If it has one,
   `navigate` that URL and continue there.
+  If it has none, open a new verified chat.
 - **Save it**: after boot + workspace_info, and the reply passes the **Workspace check**,
+  run `c2c session chats add -w <ws> --agent-session <id> --url <url>`, then
   `c2c session set -w <ws> --mode long-chat --url <url> --title "C2C <workspace name>"`.
   If the check fails, do not overwrite a previously saved URL.
 - **Update it**: after each EXECUTED/DONE,
@@ -602,8 +668,10 @@ One active ChatGPT conversation per coding-agent session; see Coding session cha
      (**Browser** §8), then send the boot prompt.
   2. Send a HANDOFF (`docs/protocol.md`) — goal, progress, state, issues,
      next step. Never paste files.
-  3. Workspace check; only then `c2c session set --url`. On failure,
-     leave the old saved URL unchanged.
+  3. Workspace check; only then `c2c session chats add` (new chat) or
+     `chats use` (this session's own earlier chat), followed by
+     `c2c session set` for metadata or checkpoint as needed. On failure,
+     leave the old active chat and saved URL unchanged.
 - Saved chat 404s: treat as a switch. Reconstruct HANDOFF from
   `session.checkpoint` (goal, progress, issues, next step). If there is no
   checkpoint, use `task` / `iteration` / `lastState` and `execution_summary`
@@ -629,6 +697,7 @@ One ChatGPT Project per workspace. Mapping:
   in …"). Do not use the sidebar and do not `navigate` `https://chatgpt.com/`.
   Confirm Chat mode (**Browser** §8). Boot prompt, then workspace_info
   with the **exact** `connectorName`. After the reply passes the **Workspace check**,
+  register it with `c2c session chats add -w <ws> --agent-session <id> --url <chat>`, then
   `c2c session set -w <ws> --mode project --project-url <collection> --url <chat> --connector-name "<connectorName>" --title "C2C <workspace name>"`.
   If this Claude thread is continuing a previous C2C task, send HANDOFF right
   after the boot prompt.
@@ -644,7 +713,8 @@ If the collection 404s or the new chat is not inside the Project, same choice.
 
 **Saved chat 404s** (this thread): `navigate` the collection, open a new chat
 there, boot + HANDOFF from `session.checkpoint` (no logs) + workspace_info,
-then save the new chat URL only after the **Workspace check** passes. Keep `--project-url`.
+then register the new chat (`c2c session chats add`) and save its URL only after
+the **Workspace check** passes. Keep `--project-url`.
 
 ### Bind Project (agent finds or creates the Project)
 
@@ -690,7 +760,7 @@ You are the planning and review layer for one local workspace. Claude executes.
 This Project is bound only to:
 - Workspace name: {{workspace_name}}
 - Workspace id: {{workspace_id}}
-- Hub connector only (it has list_workspaces): pass workspace="{{workspace_name}}" on every tool call
+- Hub connector only (it has list_workspaces): pass workspace="{{workspace_name}}" on every workspace-targeted tool call (list_workspaces takes none)
 - Kind: {{project_type}} ({{languages}} / {{frameworks}})
 - Connector (use this one only): {{connector_name}}
 
@@ -735,17 +805,21 @@ Do not invent `STATE: RESUME`. If the original chat is gone, send HANDOFF.
 All control messages start with `[C2C]`. Keep Claude→ChatGPT messages under 1 KB.
 ChatGPT's replies are expected to be substantive (see step 3). Docs: `docs/protocol.md`.
 
-0. `c2c tunnel status -w hub --json`. If `needsChoice`, follow
-   **Connection choice** first (existing installs: ask once, then remember).
+0. Follow **Resolve existing Hub state**, then `c2c tunnel status -w hub --json`.
+   If `needsChoice` is true, first check whether a public connection is already
+   configured: do not repeat first-time address selection only because an older
+   install has no saved preference. Follow **Connection choice** when first-time
+   configuration is really required or the user asks to change the address.
    Then `c2c doctor -w hub --json` (auto-repairs). **Doctor gate:** if local
    is not green, do not open ChatGPT and do not send INIT. If
-   `namedRepair.needed` is true, tell the user `namedRepair.userMessage`, run
-   `c2c tunnel login --json` (their browser; Cloudflare exception), then doctor
-   again. If `chatgptRepair.needed` is true, tell the user `chatgptRepair.userMessage`
+   `namedRepair.needed` is true, follow `namedRepair.userMessage` and the
+   diagnostic as described in **Workflow: repair**, then doctor again. If `chatgptRepair.needed` is true, tell the user `chatgptRepair.userMessage`
    (one paragraph, no internals), run **Workflow: reconnect after address
    reclaim**, then doctor again and only continue when the gate is green.
-   Generate task id: `c2c_` + 4 random hex chars — unless a checkpoint already
-   has one (reuse that id; do not mint a second task).
+   Reuse a checkpoint's task ID only after confirming that the checkpoint belongs
+   to the current task and its intended ChatGPT conversation. Otherwise generate
+   a new task ID (`c2c_` + 4 random hex chars). Never reuse another task's ID
+   merely because a workspace checkpoint exists.
 1. `c2c session -w <workspace> --json`. Open ChatGPT on the same browser tab
    per **Conversation management** for `conversation.mode`.
    long-chat: saved chat, or `https://chatgpt.com/` if none.
@@ -760,7 +834,10 @@ ChatGPT's replies are expected to be substantive (see step 3). Docs: `docs/proto
    already provides. After sending a control message, wait per
    **Browser** §9.
 
-   **Resume from `session.checkpoint` before any INIT.** Missing checkpoint
+   **Resume from `session.checkpoint` before any INIT** — but the checkpoint is
+   workspace-scoped while chats are per agent session. Resume it only after its
+   task ID and chat URL match the current task; never auto-resume another task's
+   or conversation's checkpoint (concurrent tasks are not isolated). Missing checkpoint
    (legacy session): continue as a normal new/continued loop. A browser/js
    timeout is not a lost task — claim the original tab; do not INIT, re-run,
    or resend EXECUTED just because a wait timed out.
@@ -860,7 +937,7 @@ TESTS:
 27 passed
 
 Please independently inspect the workspace and current git diff through MCP
-(pass workspace="<WORKSPACE>" on every tool call).
+(pass workspace="<WORKSPACE>" on every workspace-targeted tool call).
 If execution_output lists a readable item for this iteration, list then read it.
 If status is restricted, ignore it and review from git_diff.
 ```
@@ -915,7 +992,9 @@ If ChatGPT reports `WRITE_NOT_ENABLED`, do not retry from your side: run step 1 
 
 ## Workflow: ChatGPT-generated media
 
-The connector's write tools handle UTF-8 text only, not binary media. It can view
+The five text write tools accept UTF-8 text only, and `edit_document` makes only
+limited DOCX paragraph edits; neither uploads binary media (use the asset importer
+below; `delete_file` can still delete a binary file). It can view
 supported PNG/JPEG/GIF/WebP/SVG files with `read_image`, but it cannot save an image
 into the repository or retrieve a browser download by itself.
 
@@ -937,18 +1016,35 @@ When the user asks ChatGPT web to generate an image or video:
 
 1. One project: `c2c workspace remove <name>` (ChatGPT loses access to that project
    immediately; the connector and the other projects are untouched).
-   Everything: `c2c unpair -w hub` (revokes all tokens immediately).
+   Everything: first confirm with `c2c doctor -w hub --no-fix --json` that the Hub
+   bridge is reachable or confirmed stopped, then run `c2c unpair -w hub`. If the
+   bridge state is uncertain, do not claim immediate revocation: the command may
+   update only the saved token store while a running bridge keeps its tokens.
+   Before unpairing, on the verified Hub, get the connector name from
+   `c2c doctor -w hub --no-fix --json` (`chatgptRepair.connectorName`);
+   `unpair` does not print it.
 2. Optionally remove the hub connector on the same browser tab via
    `https://chatgpt.com/plugins`, only when disconnecting everything. Only touch
-   the exact `connectorName` returned by the CLI.
+   that exact `connectorName`, after verifying through its known server URL and
+   the Hub identity (not the name alone) that it belongs to this Hub; if ownership
+   is uncertain, do not delete it.
    Do not assume the default name or rename legacy connectors.
-3. Tell the user: "已断开 ChatGPT 对该项目的访问。"
+3. Only after the requested revocation succeeds, tell the user:
+   "已断开 ChatGPT 对该项目的访问。" If the bridge state is still uncertain or
+   revocation failed, report that disconnection is not confirmed.
 
 ## Workflow: reconnect after address reclaim（全关掉以后地址失效）
 
-This is the normal case when the user quit Claude / the terminal / the machine:
-the previous public address is gone. Doctor already started a new one.
-`connectorAction: "update"` means Delete + create again — not Reconnect.
+This happens when the bridge or a temporary tunnel actually stopped (for example
+after a reboot) and the old address was reclaimed. Closing Claude or the terminal
+does not necessarily stop the detached bridge. Doctor attempts recovery and
+reports the result. `connectorAction: "update"` means Delete + create again — not
+Reconnect. Delete or recreate only when doctor shows a healthy bridge, a healthy
+public tunnel and a non-null `chatgptRepair.mcpUrl`; otherwise report the failure
+and keep the existing connector.
+Keep this repair report until the connector is recreated and the Workspace check
+passes: a later doctor run can clear `chatgptRepair.needed` because the new
+endpoint is already saved, which does not prove ChatGPT was updated.
 
 `c2c doctor -w hub --json` will look like:
 `{ "chatgptRepair": { "needed": true, "connectorAction": "update", "connectorName": "...", "userMessage": "...", "mcpUrl": "...", "pages": { ... } } }`
@@ -966,9 +1062,13 @@ the previous public address is gone. Doctor already started a new one.
      mode is required, open it, enable, `c2c prefs set --developer-mode`.
    - 插件总管（只用来 Delete）: `https://chatgpt.com/plugins`
    - 加插件（Delete 之后必走）: `https://chatgpt.com/plugins` (新增 → 新增自訂 MCP 伺服器)
-3. Operate ONLY on `chatgptRepair.connectorName`. Never touch another
-   workspace's connector.
-   - If that exact name exists on the plugins hub: **Delete** it. Confirm the
+3. Operate ONLY on `chatgptRepair.connectorName`, the Hub connector that every
+   registered project shares. Never touch another Hub's or a legacy standalone
+   connector.
+   - A matching name alone is not enough: verify the connector belongs to this Hub
+     (its known server URL, for example `previousMcpUrl`, and the Hub identity).
+     If ownership is uncertain, do not delete it.
+   - If that exact name exists on the plugins hub and belongs to this Hub: **Delete** it. Confirm the
      delete if ChatGPT asks. **Never click Reconnect, Refresh, Connect, or
      Edit** on the old card — the old Server URL is dead and the page will
      hang on "This site cannot be reached".
@@ -978,12 +1078,12 @@ the previous public address is gone. Doctor already started a new one.
       - Server URL: `chatgptRepair.mcpUrl`
       - Authentication: OAuth
      Then Connect / Authorize. Only then run `c2c pair -w hub --json` and type that
-     code. Continue as soon as it is Connected — do not wait for 8 tools on
-     the settings page.
+     code. Continue as soon as it is Connected — do not wait for a particular
+     tool count on the settings page.
    - If the name is already gone, skip Delete and only create.
 4. `c2c doctor -w hub --json` again. Same tab: only after the Doctor gate is green,
-   reopen the chat this Claude thread was already using (`session.url` /
-   the URL you saved earlier in THIS thread). Do not rewrite Project
+   reopen the chat this Claude thread was already using (this agent session's
+   active chat in `c2c session chats list` / the URL you saved earlier in THIS thread). Do not rewrite Project
    instructions — they store the connector **name**, which did not change.
    In that same chat, send the workspace_info check from setup step 6
    (exact `connectorName`). Doctor green is not enough: the old conversation
@@ -992,7 +1092,8 @@ the previous public address is gone. Doctor already started a new one.
    - If workspace_info fails, times out, or fails the **Workspace check**: do **not**
      keep retrying that old URL. project → collection page, new chat in this
      Project, boot + HANDOFF from `session.checkpoint` (no logs) +
-     workspace_info, then `c2c session set --url` only after the **Workspace check** passes.
+     workspace_info; only after the **Workspace check** passes, `c2c session chats add`
+     (or `chats use` for this session's own chat), then `c2c session set --url`.
      long-chat → Conversation management switch, same checks. Keep the old
      saved URL until the new chat passes.
 5. If the ChatGPT conversation was lost: same as the failure path in step 4.
@@ -1002,6 +1103,8 @@ the previous public address is gone. Doctor already started a new one.
 
 ## Workflow: repair（anything looks broken）
 
+Follow **Resolve existing Hub state** before any `doctor` or repair command.
+
 For `-32603: Internal error`, follow **MCP tool returns -32603 Internal error**
 in `<checkout>/docs/troubleshooting.md` (see **Locations**). That flow starts
 by capturing logs, applies the doctor gate below, and verifies the same MCP
@@ -1009,8 +1112,10 @@ connection before resuming.
 
 1. `c2c doctor -w hub --json`. Doctor gate: do not open ChatGPT / send
    `[C2C]` until local is green, except reconnect settings pages.
-2. If `namedRepair.needed`, tell the user `namedRepair.userMessage`, run
-   `c2c tunnel login --json`, then doctor again. Do not Delete the connector.
+2. If `namedRepair.needed`, tell the user `namedRepair.userMessage` and follow it
+   with the diagnostic: run `c2c tunnel login --json` only when login or
+   certificate recovery is needed, or recover the tunnel credential when that is
+   the problem. Then doctor again. Do not Delete the connector.
 3. If `chatgptRepair.needed`, follow **reconnect after address reclaim**, then
    doctor again.
 4. Otherwise apply the recovery map. Only involve the user for login / 2FA /
@@ -1021,7 +1126,7 @@ connection before resuming.
 | Symptom | Action |
 | --- | --- |
 | Bridge not running | `c2c start -w hub` (doctor does this automatically) |
-| Tunnel dead / URL unreachable / 全关掉后连接失效 | `c2c doctor -w hub` → if `namedRepair.needed`, login to Cloudflare and doctor again (do not Delete). If `chatgptRepair.needed`, tell the user the message, then **Delete** THIS workspace's connector only (`connectorName`) and create it again. Never Reconnect. After recreate, re-run the **Workspace check** in the saved chat; if it still fails, new chat in the same Project (or long-chat switch) + HANDOFF. |
+| Tunnel dead / URL unreachable / 全关掉后连接失效 | `c2c doctor -w hub` → if `namedRepair.needed`, follow its `userMessage` (login or credential recovery) and doctor again (do not Delete). If `chatgptRepair.needed` with a healthy bridge and tunnel and a non-null `mcpUrl`, tell the user the message, then **Delete** only the Hub connector (`connectorName`, after verifying it belongs to this Hub) and create it again. Never Reconnect. After recreate, re-run the **Workspace check** in the saved chat; if it still fails, new chat in the same Project (or long-chat switch) + HANDOFF. |
 | Collection page shows only Retry | Same browser tab: Retry once, then open the last working chat and click its Project link. Do not write INIT/EXECUTED waiting checkpoints until the message is visible. |
 | MCP returns HTTP 401 | Follow the authorization recovery flow (new pairing code + authorize). |
 | MCP returns `-32603: Internal error` | Use the troubleshooting flow linked above, including its verification and failure reporting steps. |

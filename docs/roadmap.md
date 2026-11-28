@@ -20,7 +20,7 @@ priority after the current stage and must not be designed out.
   protocol, connector setup. Adding another site by copying the Skill would
   duplicate that text. Split it into a core protocol plus small per-platform
   adapters first.
-- This bridge already implements scoped file mutations (five write tools). Whether
+- This bridge already implements scoped file mutations (six write tools). Whether
   another platform can *call* MCP tools that write, run background tasks, or
   control other conversations must be verified per platform. MCP support does not
   imply any of those.

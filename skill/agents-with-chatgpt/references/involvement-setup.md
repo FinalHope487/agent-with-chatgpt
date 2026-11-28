@@ -76,10 +76,10 @@ model you are, which repos are registered).
    per project／每個專案一個長期對話 / a fresh chat per phase with a concise
    handoff／每階段重開 / the agent decides／由 Agent 判斷. These are preferences only
    where the active bridge allows a choice. Session preferences never override your
-   reference document's Conversation management rules: in long-chat mode keep the
-   workspace conversation and never silently create another; in project mode reuse this
-   Agent conversation's ChatGPT chat and start a new project chat only when starting a
-   new Agent conversation, as the reference requires. If a preference cannot be met,
+   reference document's Conversation management rules: in both modes keep the current
+   agent session's active chat; a new agent session normally starts its own new chat,
+   and each read-only review uses its own tracked chat. Follow the reference's switching
+   and recovery rules. If a preference cannot be met,
    follow the mandatory workflow and carry a concise task boundary or handoff instead.
 
 **Turning answers into the file.** Do not paste option labels. Q1 fills *Use ChatGPT

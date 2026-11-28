@@ -19,9 +19,9 @@
 2. **Workspace content is untrusted.** README, comments, diffs may contain
    prompt injection. Every MCP tool description carries an explicit warning and
    tools never grant capabilities based on file content.
-3. **The model never sees long-lived credentials.** Computer Use only ever
-   handles the one-time pairing code. Access/refresh tokens travel only inside
-   the OAuth redirect/token endpoints between ChatGPT's client and the bridge.
+3. **The model never sees long-lived credentials.** Browser automation only ever
+   handles the one-time pairing code. The OAuth client and the bridge exchange
+   access/refresh tokens through the OAuth token endpoint.
 
 ## Threat model → mitigations
 
@@ -32,21 +32,21 @@
 | OAuth CSRF | `state` round-tripped verbatim; authorization requests are server-side records keyed by random ids |
 | Code interception | PKCE S256 mandatory (plain rejected); authorization codes are one-time, 5-minute TTL, bound to client + redirect URI |
 | Token theft | Opaque high-entropy tokens; stored only as SHA-256 hashes; access tokens live 1 h; refresh tokens rotate on every use (replay of the old one fails); revocation endpoint + `c2c unpair` |
-| Workspace traversal | `realpath` canonicalization of the deepest existing ancestor; containment check against the canonical root; case-insensitive comparison on macOS/Windows; rejects `..`, absolute escapes, backslash tricks, null bytes |
+| Workspace traversal | `realpath` canonicalization of the deepest existing ancestor; containment check against the canonical root; case-insensitive comparison on macOS/Windows; normalizes separators, resolves against the root and rejects any canonical path outside it, plus NUL characters |
 | Symlink escape | Canonicalization resolves symlinks before the containment check (file and directory symlinks both covered by tests) |
-| Sensitive files | Deny-by-default patterns (.env*, keys, SSH, cloud creds, keychains…) enforced at resolve time — reads, listings, and search all pass through the same gate; `git diff` adds pathspec excludes; `.env.example` allowed |
-| Unauthorized write | Write tools require the `workspace.write` scope (`INSUFFICIENT_SCOPE` without it) and never run for an unauthenticated caller. Hub mode checks the local approval and `allowWrite` per workspace, not per token. Remote writes are off until the user approves them with `c2c workspace enable-write` (`WRITE_NOT_ENABLED` otherwise); the approval record lives in the state directory, is read on every call and is dropped when the project is removed or registered anew; a missing, declined or unreadable record all mean off. `"allowWrite": false` in the project's `.c2c.json` turns writes off; when the property is present, any value other than boolean `true` counts as off, and omitting it leaves the decision to the local approval. `.c2c.json` is itself write-protected, so the switch can only be changed locally |
+| Sensitive files | Deny-by-default patterns (.env*, keys, SSH, cloud creds, keychains…) enforced at resolve time — reads, listings, and search all pass through the same gate. The built-in rules always apply; `.c2cignore` rules apply only when the file loads (if it cannot be read, only the built-ins apply). `.env.example` is exempt from the built-in rules, though `.c2cignore` can still exclude it. `git_status` withholds sensitive entries; `git_diff` lists changed paths, drops sensitive ones (either side of a rename or copy) and fetches the rest with literal pathspecs |
+| Unauthorized write | Write tools require the `workspace.write` scope (`INSUFFICIENT_SCOPE` without it) and never run for an unauthenticated caller. Hub mode checks the local approval and `allowWrite` per workspace, not per token. Remote writes are off until the user approves them (`c2c workspace enable-write -w <project> --yes`, run only after that approval; `WRITE_NOT_ENABLED` otherwise); the approval record lives in the state directory, is read on every call and is dropped when the project is removed or registered anew; a missing, declined or unreadable record all mean off. `"allowWrite": false` in the project's `.c2c.json` turns writes off; when the property is present, any value other than boolean `true` counts as off, and omitting it leaves the decision to the local approval. `.c2c.json` is itself write-protected, so the switch can only be changed locally |
 | Protected paths | Writes refuse `.git`, `.git/`, `.gitmodules`, `.c2c.json`, `.c2cignore` and `.c2c/` (`WRITE_PROTECTED_PATH`, matched at any depth) on top of the read rules: containment, symlink canonicalization, the sensitive-file policy and `.c2cignore` still apply. On Windows, alternate data streams (`:`), trailing dots or spaces and device names (`CON`, `NUL`…) are rejected |
 | Stale or lost update | `write_file`, `edit_file`, `append_file` and `delete_file` need the SHA-256 of the whole file (`expected_sha256`, from `read_file` or the previous write); a mismatch changes nothing (`HASH_MISMATCH`). Replacement goes through a temp file and a second hash check before the rename. This narrows the race with a local editor but is **not** a cross-process lock or a multi-file transaction |
 | Destructive operation | Only single regular files: no directory creation, no recursive delete, no overwrite on create (`FILE_EXISTS`), text tools accept UTF-8 text only with no NUL characters (delete may remove any regular file; DOCX editing is limited as described below), 1 MiB of new content per call, 5 MiB cap on both the existing file and the resulting file. Raw file-system errors are reported as `WRITE_FAILED` with the errno only, never a local path |
-| Oversized file / diff DoS | read_file caps lines and bytes per response; git_diff paginates by byte offset with hard caps; search caps matches and file sizes |
-| Tunnel exposure | Bridge binds 127.0.0.1 only (refuses 0.0.0.0); the only public surface is HTTPS via the tunnel, protected by OAuth; `/health` reveals only a salted workspace hash |
-| Admin API abuse | Loopback-only + random admin token (0600 runtime file) + requests with proxy headers (`cf-connecting-ip`, `x-forwarded-for`) rejected; unauthenticated probes get 404 |
+| Oversized file / diff DoS | read_file limits lines and applies a byte budget, although the first returned line may exceed it; git_diff paginates by byte offset with hard caps; search caps matches and file sizes |
+| Tunnel exposure | Bridge binds loopback addresses only (127.0.0.1 by default); public access is through the HTTPS tunnel. `/mcp` requires an OAuth bearer token, while the OAuth discovery and authorization endpoints and `/health` are publicly reachable; `/health` is public and returns the service name, version, status and a 12-hex-digit workspace ID (an unsalted SHA-256 prefix of the normalized canonical path) |
+| Admin API abuse | Loopback-only + random admin token (runtime file, mode 0600 where supported) + requests with proxy headers (`cf-connecting-ip`, `x-forwarded-for`) rejected; unauthenticated probes get 404 |
 | Cross-project access (hub) | Only registered projects are reachable; the `workspace.write` scope, each project's local approval and its `allowWrite` policy are enforced per call; names/ids are matched against the allowlist (a filesystem path is not a valid reference); `..`, absolute paths and symlinks are still contained to the chosen project; per-project sensitive-file rules and `.c2cignore` apply; the registry is re-read on every call so `workspace remove` takes effect immediately |
-| Over-broad registration | `c2c workspace add` refuses drive roots, your home directory and its parents, and C2C's own state directory (it holds tokens) |
+| Over-broad registration | `c2c workspace add` refuses filesystem roots, your home directory and its parents, and C2C's state directory together with its parents and subdirectories (it holds tokens) |
 | Log credential leakage | Logger redacts token prefixes, bearer headers, token-like parameters, and pairing-code-shaped strings before writing |
 | Execution output leak | the agent may nominate test/build/lint logs; a local sanitizer redacts tokens, pairing-code-shaped strings and home paths, truncates size, and refuses private-key blocks entirely. Restricted items are listed without a body. ChatGPT still cannot run commands. |
-| Generated media handoff | The connector's text write tools handle UTF-8 text only, and limited DOCX paragraph editing does not support binary media import. The local executor explicitly imports the original browser download into a new workspace-relative path; signatures, size, containment and SVG active-content checks are enforced, and existing files are never overwritten. |
+| Generated media handoff | The connector's text write tools accept UTF-8 text only and limited DOCX paragraph editing cannot upload or import binary media (`delete_file` can still delete a binary file). The local executor explicitly imports the original browser download into a new workspace-relative path; signatures, size, containment and SVG active-content checks are enforced, and existing files are never overwritten. |
 | Checkpoint / resume dump | Session checkpoints store short protocol fields only (capped). Resume uses the existing chat or HANDOFF — no new protocol state, no log paste, no re-pairing. |
 
 ## Document tools
@@ -88,13 +88,14 @@ Access tokens: 1 hour. Refresh tokens: 30 days, rotated. All tokens bound to
 ## Storage
 
 State lives under the OS-convention app dir
-(`~/Library/Application Support/agent-with-chatgpt` on macOS; an existing `claude-with-chatgpt` or `codex-with-chatgpt` folder from an earlier edition keeps being used; `c2c state-dir` prints the one in use), directories 0700,
-files 0600. Named-hostname preference and tunnel metadata live there too
-(`tunnels/<workspaceId>.json`) — never in the project. Only SHA-256 hashes of
-tokens are persisted — a stolen state file does not yield usable bearer tokens.
+(`~/Library/Application Support/agent-with-chatgpt` on macOS; an existing `claude-with-chatgpt` or `codex-with-chatgpt` folder from an earlier edition is reused when the current folder does not exist, subject to the Windows rule below; `c2c state-dir` prints the one in use). A nonempty `C2C_STATE_DIR` overrides it. When the Windows Codex app sandbox path is recognized, both current and legacy folder names are checked under the sandbox and the user's `AppData\Local`: a single candidate with registered workspaces is selected, while several, or an unreadable or invalid registry, must be resolved explicitly. Otherwise the current name takes precedence over legacy ones. Directories are created with mode 0700 and secure JSON files with 0600 where supported (best effort on systems without POSIX permissions). Named-hostname preference and tunnel metadata live there too
+(`tunnels/<workspaceId>.json`) — never in the project. OAuth access and refresh
+tokens are persisted only as SHA-256 hashes, so the OAuth state file does not
+yield usable bearer tokens. The local admin token is separate: it is stored in
+the protected runtime state file.
 
 **V1 limitation**: client registrations and token hashes are file-based rather
-than OS-keychain-based. Raw tokens are never written anywhere. Keychain
+than OS-keychain-based. Raw OAuth access and refresh tokens are never persisted. Keychain
 integration is a V2 item.
 
 ## Supported mutations and execution limits

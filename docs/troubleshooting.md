@@ -5,14 +5,22 @@ Server-side commands in this guide target the shared Hub connector and require
 `-w <workspace>` instead for server-side commands.
 
 For an MCP tool error `-32603: Internal error`, [capture the error and logs
-first](#mcp-tool-returns--32603-internal-error). For other symptoms, start with:
+first](#mcp-tool-returns--32603-internal-error). For other symptoms, first
+identify the intended state directory (see **State directory selection**), then
+start with:
 
 ```
 c2c doctor -w hub --json
 ```
 
 It checks Node, workspace, bridge, MCP, OAuth and tunnel — and repairs what it
-can (restarts the bridge, restarts the tunnel) without asking.
+can without asking: it can start a stopped bridge and restore a previously
+configured public connection. It does not replace first-time setup, and may
+report a healthy local-only state.
+
+For every doctor run in this guide, keep any pending connector repair report
+until the connector is recreated and the Workspace check succeeds. A later
+`chatgptRepair.needed: false` does not cancel an unfinished repair.
 
 ## Common situations
 
@@ -20,7 +28,8 @@ can (restarts the bridge, restarts the tunnel) without asking.
 
 1. Record the failure time and time zone, connector name, tool name, and exact
    error. For example, `list_workspaces` can fail before a workspace is selected.
-2. Confirm the active state directory with `c2c state-dir --json`. If it points
+2. Identify the intended state directory with the checks in **State directory
+   selection**, and only then confirm it with `c2c state-dir --json`. If it points
    to a new sandbox directory and both logs and the workspace registry are
    unexpectedly empty, locate the existing Hub state directory and use it for
    the remaining commands (see the Windows case below). Capture recent bridge
@@ -40,9 +49,9 @@ can (restarts the bridge, restarts the tunnel) without asking.
 
    | Observation | Action |
    | --- | --- |
-   | `namedRepair.needed` is true | Follow the Skill's Cloudflare login workflow, then rerun doctor and check the result. |
+   | `namedRepair.needed` is true | Follow `namedRepair.userMessage` and the diagnostic (log in to Cloudflare only when login or certificate recovery is needed; recover the tunnel credential when that is the problem), then rerun doctor and check the result. |
    | `chatgptRepair.needed` is true | Follow **reconnect after address reclaim** in the Skill for the reported connector, then rerun doctor. |
-   | Bridge health is uncertain | Wait briefly and rerun doctor once. Keep the connector and bridge configuration in place while the state is uncertain. |
+   | Bridge health is uncertain | If the cause is a Windows `probe_permission_denied`, `EACCES`/`EPERM` or a sandboxed `pid_unknown`, request approval and run `c2c doctor -w hub --no-fix --json` once outside the sandbox with the same `C2C_STATE_DIR`. Otherwise wait briefly and rerun doctor once. Keep the connector and bridge configuration in place, and do not start another bridge, while the state is uncertain. |
    | A local check still fails after doctor's repairs | Use the failed check and matching log entry to choose the corresponding recovery step. If the evidence is insufficient, report which check failed and what evidence is missing. |
    | Local checks pass and neither repair flag is set | Use the same connector and connection/account for one MCP verification attempt. Keep the existing configuration if the error persists. |
 
@@ -84,6 +93,17 @@ the bridge and the existing named tunnel. Both repair flags cleared, so the
 existing connector and authorization were reused. Both connections then passed
 `list_workspaces` and `workspace_info` with an ID matching the registration.
 
+#### State directory selection
+
+A nonempty `C2C_STATE_DIR` overrides everything. On Windows, when the Codex app
+sandbox path is recognized, current and legacy folder names are checked under
+both the sandbox and your own `AppData\Local`. A single candidate with
+registered workspaces is selected automatically; several candidates, or an
+unreadable or invalid registry, need an explicit choice. Otherwise the current
+name takes precedence over legacy ones. While comparing candidates use only
+`c2c workspace list --json` and `c2c prefs --json`: `c2c state-dir` and
+`c2c tunnel status -w hub` can create files in the directory they inspect.
+
 ### "Bridge 未运行"
 `c2c start -w hub` (or let doctor do it). Bridge logs:
 `c2c logs -w hub`, or verbose: `c2c logs -w hub --verbose`.
@@ -124,12 +144,19 @@ the saved route as a workaround: the launcher owns its route backup and is
 expected to restore it when its Bridge is turned off.
 
 ### Everything was quit and ChatGPT can no longer connect
-Quitting Codex / the terminal stops the public address. The next `c2c doctor -w hub --json`
-starts a new address and sets `chatgptRepair.needed`. The Skill should tell the
-user that the old address expired, then **Delete** THIS workspace's
-connector (`chatgptRepair.connectorName`) and create it again with the new
-address (never click Reconnect — the old URL is dead). Other workspaces keep
-their own connectors so two projects can stay connected at once.
+Closing the agent or terminal does not necessarily stop the detached bridge. If
+the bridge or a temporary tunnel did stop and its address was reclaimed,
+`c2c doctor -w hub --json` attempts recovery and reports the result, setting
+`chatgptRepair.needed` when the connector needs the new address. Delete and
+recreate only once doctor shows a healthy bridge, a healthy public tunnel and a
+non-null `chatgptRepair.mcpUrl`; otherwise report the failure and keep the
+existing connector. The Skill should then tell the user that the old address
+expired, then follow the Skill's **reconnect after address reclaim** workflow,
+including its connector ownership check: delete only the connector verified to
+belong to this Hub (never on its name alone), create it again with the new
+address, and never click Reconnect — the old URL is dead. Keep the original
+repair report until the connector is recreated and the Workspace check passes. All registered projects share that
+connector; leave other hubs' and legacy standalone connectors alone.
 
 Mint the pairing code only when the ChatGPT Authorize form is on screen
 (`c2c pair -w hub --json`). After the connector is recreated, doctor being green is not
@@ -145,12 +172,13 @@ Fixed ChatGPT pages for first-time setup and later repair (do not hunt the UI):
   https://chatgpt.com/plugins (then 新增 → 新增自訂 MCP 伺服器)
 
 ### Tunnel URL unreachable / ChatGPT says the connector is broken
-Same as above: `c2c doctor -w hub --json`, then Delete + recreate THIS workspace's
-connector if `chatgptRepair.needed`. Mint a pairing code with `c2c pair -w hub --json` only
-when the Authorize form is on screen.
-If this workspace uses a stable hostname, doctor sets `namedRepair` instead —
-re-login to Cloudflare (`c2c tunnel login`) and doctor again. Do not Delete
-the connector; the address did not change.
+Same as above: `c2c doctor -w hub --json`, then Delete + recreate the Hub
+connector if `chatgptRepair.needed` and the conditions above hold. Mint a
+pairing code with `c2c pair -w hub --json` only when the Authorize form is on
+screen. With a stable hostname, doctor sets `namedRepair` instead: follow
+`namedRepair.userMessage` (use `c2c tunnel login` only when login or certificate
+recovery is needed) and run doctor again. Do not Delete the connector; the
+address did not change.
 
 ### I have a Cloudflare domain and want a stable hostname
 During first-time setup (or the next coding session, once), say you have a
@@ -173,15 +201,16 @@ c2c pair -w hub --json
 Older codes become invalid immediately. Do not mint a code during `c2c doctor -w hub`.
 
 ### Temporary address keeps dropping on a UDP-filtered network
-cloudflared defaults to QUIC. If the tunnel reconnects over and over on a
-corporate network, set `C2C_TUNNEL_PROTOCOL=http2` and restart the bridge.
-Leave it unset to keep cloudflared's default.
+When `C2C_TUNNEL_PROTOCOL` is unset, C2C leaves the protocol choice to
+cloudflared. If the network filters UDP and the tunnel reconnects over and over,
+set `C2C_TUNNEL_PROTOCOL=http2` and restart the bridge.
 
 ### ChatGPT gets 401 on every tool call
-The access token expired and refresh failed (e.g. after `c2c unpair -w hub` or a
-long offline period). Delete THIS workspace's connector if the address also
-changed; otherwise run Authorize again in ChatGPT and enter a fresh pairing
-code. Never use Reconnect when the public address has been replaced.
+The token is missing, invalid, revoked (for example by `c2c unpair -w hub`) or
+expired (for example after a long offline period); inspect the error before
+recovering. If the public address also changed, recreate the Hub connector as
+described above; otherwise run Authorize again in ChatGPT and enter a fresh
+pairing code. Never use Reconnect when the public address has been replaced.
 
 ### cloudflared is not installed
 macOS: `brew install cloudflared`
@@ -226,15 +255,19 @@ the existing Tunnel with `cloudflared tunnel token --cred-file` and then run
 project file.
 
 ### Reading a file returns ACCESS_DENIED_SENSITIVE_FILE
-Working as intended: `.env`, keys, credentials and anything matched by
-`.c2cignore` are never readable through ChatGPT. `.env.example` is allowed.
+Working as intended: the built-in rules always block `.env`, keys and
+credentials. `.c2cignore` adds exclusions only when the file can be loaded (if it
+cannot be read, only the built-in rules apply). `.env.example` is exempt from the
+built-in rules, though `.c2cignore` can still exclude it.
 
 ### MCP file mutation fails
-These errors come from the direct write tools (`create_file`, `write_file`,
-`edit_file`, `append_file`, `delete_file`), which sit outside the normal C2C
-execution loop (the agent edits files; ChatGPT does not). They are not a reason
-to enable writes or to re-authorize a healthy read-only C2C session. Error `code`
-values and what to do:
+These errors come from the direct write tools: five text tools (`create_file`,
+`write_file`, `edit_file`, `append_file`, `delete_file`) and `edit_document`.
+They sit outside the normal C2C execution loop (the agent edits files; ChatGPT
+does not) and are not a reason to enable writes or to re-authorize a healthy
+read-only C2C session. Authorization and path-policy errors are shared by all
+six; the text content and anchor errors apply to the text tools (for DOCX see
+**Document tools fail**). Error `code` values and what to do:
 
 | Code | Meaning and response |
 | --- | --- |
@@ -266,7 +299,7 @@ not through ChatGPT or MCP. A dependency failure is not a connector failure.
 | `UNSUPPORTED_DOCUMENT` | Only .docx is supported. Select a DOCX file |
 | `DOCUMENT_PYTHON_UNAVAILABLE` | Python could not start. Check the executable on PATH or set `C2C_PYTHON_PATH` locally |
 | `DOCUMENT_LXML_UNAVAILABLE` | lxml could not be imported. Install it locally in the selected Python environment (see scripts/document-access/requirements.txt), or point `C2C_PYTHON_PATH` at a Python with lxml |
-| `DOCUMENT_WORD_UNAVAILABLE` | PowerShell or Word startup failed. Check the local Windows Word installation and COM availability |
+| `DOCUMENT_WORD_UNAVAILABLE` | PowerShell could not start, or a recognized Word COM startup error occurred (other Word failures report `DOCUMENT_WORKER_FAILED`). Check the local Windows Word installation and COM availability |
 | `DOCUMENT_RENDER_UNSUPPORTED` | Word rendering is unsupported on this OS. Editing and page rendering require Windows with Word |
 | `DOCUMENT_PDFTOPPM_UNAVAILABLE` | Poppler pdftoppm could not start. Check its local installation or set `C2C_PDFTOPPM_PATH` |
 | `DOCUMENT_WORKER_TIMEOUT` | A worker exceeded its timeout (Python/pdftoppm 30 s, Word 60 s). Check local diagnostics and document complexity |
@@ -298,7 +331,8 @@ unavailable, the agent reports the browser blocker.
 ### This workspace opened the wrong ChatGPT Project
 Do not pick another project by name automatically. Open the collection that
 matches this workspace and tell Codex「已找到」, or say you want the old
-long-chat instead. Each workspace has its own Project and its own connector.
+long-chat instead. In Project mode each workspace has its own ChatGPT Project,
+and all of them share the Hub connector.
 
 ### Completely stuck
 ```
