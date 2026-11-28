@@ -196,20 +196,85 @@ set; in a deferred-tools session load them first with ToolSearch
    before continuing. Keep the old saved URL/checkpoint until the replacement
    chat passes the **Workspace check**. Do not `session clear`.
 
-9. **Wait for a ChatGPT reply with short polls.** After you send INIT, EXECUTED,
-   boot, or the workspace_info check, stay in this same task. Poll every
-   20–30 seconds with one cheap DOM check: `get_page_text` (or `read_page`) and read
-   the tail of the conversation. Do NOT rely on `data-message-author-role` /
-   `data-testid` selectors — the current ChatGPT UI has neither (verified
-   2026-10-24: `javascript_tool` finds zero). A "處理時間為 N s" / thinking line means
-   it is still generating; a finished reply shows the copy/like action row.
-   Between polls use `computer` `wait` (max 10 s per call). Then:
-   - still generating → wait again (do not type, do not resend);
-   - `STATE: PLAN` / `DONE` / `BLOCKED` / the workspace_info reply → read it
-     and continue the existing protocol;
-   - visible error → repair; do not start a new chat.
-   A tool timeout is not failure. Re-read the same tab and keep polling. Never
-   open a second tab and never resend INIT/EXECUTED just because a wait timed out.
+9. **Wait for a ChatGPT reply by watching the Stop button; no short polling.**
+   Do not loop over `computer` `wait` + `get_page_text` / screenshots / `find`.
+   The 「停止」 (Stop) button exists only while ChatGPT generates. A page-side
+   `MutationObserver` reports FINISHED after the button was seen, then stayed gone
+   while the page text stayed unchanged for 4 s. This applies to INIT, EXECUTED,
+   boot and the workspace_info check. Do NOT rely on `data-message-author-role` /
+   `data-testid` selectors (absent in the current UI, verified 2026-10-24).
+
+   a. **Before clicking send**, install the watcher with `javascript_tool`
+      (it only reads the page and keeps its state in `window.__c2cWait`):
+
+      ```js
+      (()=>{window.__c2cWait?.dispose();const re=/^(停止|停止生成|停止回答|stop( generating| answering| streaming)?)$/i;const stop=()=>[...document.querySelectorAll('button')].some(b=>re.test(b.getAttribute('aria-label')||''));const text=()=>document.querySelector('main')?.innerText||'';const w={state:'WAIT_START',waiters:[]};let timer=null,snap='';const settle=()=>{snap=text();timer=setTimeout(()=>{timer=null;if(stop())return;if(text()!==snap)return settle();w.state='FINISHED';w.obs.disconnect();w.waiters.splice(0).forEach(f=>f())},4000)};const check=()=>{if(stop()){clearTimeout(timer);timer=null;w.state='GENERATING'}else if(w.state!=='WAIT_START'&&!timer){w.state='SETTLING';settle()}};w.obs=new MutationObserver(check);w.obs.observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true});w.dispose=()=>{w.obs.disconnect();clearTimeout(timer)};window.__c2cWait=w;check();return w.state})()
+      ```
+
+   b. After send, wait with one call that returns as soon as the watcher
+      finishes. Keep the cap at 40 s: `javascript_tool` timed out at 45 s in the
+      Claude desktop built-in browser (measured 2026-11-28).
+
+      ```js
+      await new Promise(r=>{const w=window.__c2cWait;if(!w)return r({state:'LOST'});const out=()=>r({state:w.state,path:location.pathname});if(w.state==='FINISHED')return out();const cap=setTimeout(out,40000);w.waiters.push(()=>{clearTimeout(cap);out()})})
+      ```
+
+   c. Act on the returned state:
+      - `FINISHED` → check `path` is the intended chat, read the reply **once**
+        with `get_page_text`, and continue the protocol. FINISHED only means
+        generation stopped: an error, a manual stop or a network failure also
+        removes the button, so check the reply itself.
+      - `GENERATING` / `SETTLING` → do not call b again. Arm a wake (step d)
+        as the last action, then end the turn so the session goes idle.
+      - `WAIT_START` after a full 40 s, or `LOST` (reload/navigation removed the
+        watcher) → state unknown. Read the page once. If it is still generating,
+        reinstall the watcher and go to step d; if the message was never sent,
+        repair the send.
+
+   d. **Wake order.** Neither the page nor a shell command can signal that a reply
+      finished, so these only wake you; the page watcher decides completion.
+      Delays: 60 s, then 120 s, then 300 s each. Use the first that works:
+      1. Background Bash timer: `Bash` with `run_in_background: true`, command
+         `sleep 60` (never a foreground sleep).
+      2. `Monitor`, if background Bash is unavailable or gives no usable
+         notification: command `sleep 60; echo c2c-check`, with `timeout_ms`
+         longer than the delay.
+      3. `CronCreate`, if neither works: put in the prompt the tab id, chat path,
+         task id, the check below, "never send or resend", and when to
+         `CronDelete`. Jobs exist only in the current session and fire only while
+         it is idle. Confirm removal with `CronList`.
+      4. Manual: tell the user the reply is pending and ask them to send any
+         message later. Do not claim the session will wake.
+
+      On each wake run this once:
+
+      ```js
+      ({state:window.__c2cWait?.state||'LOST',path:location.pathname})
+      ```
+
+      Then apply step c; for `SETTLING` you may run call b once first. If still
+      generating, arm the next delay. Fix a deadline 30 minutes after send (cap
+      the last delay to it); when it passes, stop, remove any timer or cron job,
+      and report it. Before ending a turn, confirm you got the timer or job ID
+      and record it with the deadline. Each wake costs a model turn.
+      Switching mechanisms never resends the message. Keep one timer at a time,
+      record the chat path and next step in the session checkpoint before going
+      idle, and handle each reply only once (a late second wake is ignored).
+      A timer or notification that is lost silently is not detected, and nothing
+      wakes a closed session.
+   A tool timeout is not failure. Never open a second tab and never resend
+   INIT/EXECUTED just because a wait timed out. If `javascript_tool` is not
+   available (Computer Use fallback), say so and ask the user how to wait; do not
+   fall back to short polling silently.
+
+   Verified in the built-in browser with the zh-TW label 「停止」. On 2026-11-28
+   (Claude desktop app) the background Bash timer, `Monitor` and `CronCreate`
+   each woke an idle session, and one check then read `FINISHED`; those runs
+   shortened the first wait to 3 s to reach step d, and rank 1 was disabled by
+   stopping its timer to test `Monitor`. Not yet verified: a full 40 s wait
+   leading into step d, the 120 s / 300 s delays, the 30-minute deadline, the
+   manual rank, a silently lost timer, a throttled or frozen hidden page, English
+   labels, Claude in Chrome, and error/manual-stop replies.
 
 ## Locations
 
@@ -714,8 +779,8 @@ Use ASKING_MODEL as a hint when deciding how much detail to provide. ChatGPT dec
    that message is visible.
    Then:
    `c2c session set -w <ws> --task <id> --iteration 0 --state INIT --protocol-state INIT --waiting-for GPT_PLAN --goal "<short goal>" --next-step "wait for PLAN"`
-3. Wait for ChatGPT's `STATE: PLAN` reply (**Browser** §9 — short DOM
-   checks, same tab; do not treat a 5-minute browser timeout as failure).
+3. Wait for ChatGPT's `STATE: PLAN` reply (**Browser** §9 — Stop-button
+   watcher, same tab; do not treat a browser timeout as failure).
    Read GOAL/ACTIONS/TESTS/SUCCESS_CRITERIA.
    **PLAN acceptance bar.** For every file to change, the PLAN must give the path, the current signatures of existing functions/methods to touch (section headings for documents/config files; path and contents for new files; N/A where nothing applies), and either an exact edit (before/after snippet or full new function body) OR precise steps that leave the agent no design to invent. A literal snippet for every file is not required. A missing per-file why is not grounds for rejection or re-asking. TESTS and SUCCESS_CRITERIA may say "not applicable" with a reason. Nothing more is required.
 
