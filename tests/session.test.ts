@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  activeChat,
+  forgetChat,
+  listChats,
+  registerChat,
   clearChatPointer,
   mergeSession,
   normalizeProjectUrl,
@@ -11,6 +15,26 @@ import {
 import { cleanup, isolateStateDir, makeTmpDir } from "./helpers.js";
 
 const PROJECT = "https://chatgpt.com/g/g-p-6a94399430e08191860ab5364b7748b8/project";
+
+describe("agent session chats", () => {
+  it("isolates chats by agent session and retains older chats for review", () => {
+    const first = registerChat(null, "agent-a", "https://chatgpt.com/c/first");
+    const second = registerChat(first, "agent-b", "https://chatgpt.com/c/second");
+    expect(activeChat(second, "agent-a")?.url).toBe("https://chatgpt.com/c/first");
+    expect(activeChat(second, "agent-b")?.url).toBe("https://chatgpt.com/c/second");
+    expect(listChats(second)).toHaveLength(2);
+    expect(() => registerChat(second, "agent-b", "https://chatgpt.com/c/first")).toThrow();
+  });
+
+  it("records temporary reviews and removes only local metadata", () => {
+    const first = registerChat(null, "agent-a", "https://chatgpt.com/c/main");
+    const review = registerChat(first, "agent-a", "https://chatgpt.com/c/review", undefined, true);
+    expect(activeChat(review, "agent-a")?.temporary).toBe(true);
+    const removed = forgetChat(review, "agent-a", "https://chatgpt.com/c/review");
+    expect(listChats(removed, "agent-a")).toHaveLength(1);
+    expect(activeChat(removed, "agent-a")).toBeNull();
+  });
+});
 
 describe("normalizeProjectUrl", () => {
   it("accepts the collection URL and strips extras", () => {
@@ -143,6 +167,70 @@ describe("mergeSession", () => {
     expect(next.url).toBe("https://chatgpt.com/c/new");
     expect(next.checkpoint?.protocolState).toBe("EXECUTED_SENT");
     expect(next.checkpoint?.originalGoal).toBe("dark mode");
+    expect(next.checkpoint?.chatUrl).toBe("https://chatgpt.com/c/new");
+    expect(next.checkpoint?.taskId).toBe("c2c_ab12");
+    expect(next.checkpoint?.iteration).toBe(7);
+    expect(next.checkpoint?.waitingFor).toBe("GPT_REVIEW");
+  });
+
+  it("updates checkpoint chat URL when URL and checkpoint change together", () => {
+    const previous = mergeSession(null, {
+      url: "https://chatgpt.com/c/old",
+      taskId: "c2c_ab12",
+      iteration: 7,
+      checkpoint: { protocolState: "EXECUTED_LOCAL" },
+    });
+    const next = mergeSession(previous, {
+      url: "https://chatgpt.com/c/new",
+      checkpoint: { protocolState: "EXECUTED_SENT", waitingFor: "GPT_REVIEW" },
+    });
+    expect(next.url).toBe("https://chatgpt.com/c/new");
+    expect(next.checkpoint?.chatUrl).toBe("https://chatgpt.com/c/new");
+    expect(next.checkpoint?.protocolState).toBe("EXECUTED_SENT");
+  });
+
+  it("preserves an explicit checkpoint chat URL", () => {
+    const previous = mergeSession(null, {
+      url: "https://chatgpt.com/c/old",
+      taskId: "c2c_ab12",
+      checkpoint: { protocolState: "EXECUTED_LOCAL" },
+    });
+    const next = mergeSession(previous, {
+      url: "https://chatgpt.com/c/new",
+      checkpoint: {
+        protocolState: "EXECUTED_SENT",
+        chatUrl: "https://chatgpt.com/c/explicit",
+      },
+    });
+    expect(next.url).toBe("https://chatgpt.com/c/new");
+    expect(next.checkpoint?.chatUrl).toBe("https://chatgpt.com/c/explicit");
+  });
+
+  it("clears checkpoint even when a new URL is supplied", () => {
+    const previous = mergeSession(null, {
+      url: "https://chatgpt.com/c/old",
+      taskId: "c2c_ab12",
+      checkpoint: { protocolState: "EXECUTED_SENT" },
+    });
+    const next = mergeSession(previous, {
+      url: "https://chatgpt.com/c/new",
+      clearCheckpoint: true,
+      checkpoint: { protocolState: "DONE" },
+    });
+    expect(next.url).toBe("https://chatgpt.com/c/new");
+    expect(next.checkpoint).toBeUndefined();
+  });
+
+  it("does not create a checkpoint when only a legacy chat URL changes", () => {
+    const next = mergeSession(
+      {
+        url: "https://chatgpt.com/c/old",
+        savedAt: "2026-01-01T00:00:00.000Z",
+      },
+      { url: "https://chatgpt.com/c/new" }
+    );
+    expect(next.url).toBe("https://chatgpt.com/c/new");
+    expect(next.checkpoint).toBeUndefined();
   });
 
   it("caps checkpoint text so it cannot become a log dump", () => {

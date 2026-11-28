@@ -45,6 +45,8 @@ export interface TaskCheckpoint {
 }
 
 export interface SavedSession {
+  chats?: ChatRecord[];
+  activeChats?: Record<string, string>;
   url?: string;
   title?: string;
   taskId?: string;
@@ -55,6 +57,43 @@ export interface SavedSession {
   projectUrl?: string;
   connectorName?: string;
   checkpoint?: TaskCheckpoint;
+}
+
+export interface ChatRecord {
+  url: string;
+  agentSessionId: string;
+  title?: string;
+  temporary: boolean;
+  createdAt: string;
+}
+
+export function listChats(saved: SavedSession | null, agentSessionId?: string): ChatRecord[] {
+  const chats = saved?.chats ?? (saved?.url ? [{ url: saved.url, agentSessionId: "legacy", title: saved.title, temporary: false, createdAt: saved.savedAt }] : []);
+  return agentSessionId ? chats.filter((chat) => chat.agentSessionId === agentSessionId) : chats;
+}
+
+export function activeChat(saved: SavedSession | null, agentSessionId: string): ChatRecord | null {
+  const url = saved?.activeChats?.[agentSessionId];
+  return listChats(saved, agentSessionId).find((chat) => chat.url === url) ?? null;
+}
+
+export function registerChat(saved: SavedSession | null, agentSessionId: string, url: string, title?: string, temporary = false): SavedSession {
+  if (!agentSessionId.trim()) throw new Error("agent session id is required");
+  const parsed = new URL(url);
+  if (!["chatgpt.com", "www.chatgpt.com"].includes(parsed.hostname) || !/^\/(c|g)\//.test(parsed.pathname)) throw new Error("a ChatGPT chat URL is required");
+  const chats = listChats(saved);
+  if (chats.some((chat) => chat.url === url && chat.agentSessionId !== agentSessionId)) throw new Error("chat already belongs to another agent session");
+  const existing = chats.find((chat) => chat.url === url);
+  return { ...(saved ?? { savedAt: new Date().toISOString() }), chats: existing ? chats : [...chats, { url, agentSessionId, title, temporary, createdAt: new Date().toISOString() }], activeChats: { ...saved?.activeChats, [agentSessionId]: url }, url, title: title ?? saved?.title, savedAt: new Date().toISOString() };
+}
+
+export function forgetChat(saved: SavedSession, agentSessionId: string, url: string): SavedSession {
+  const chat = listChats(saved, agentSessionId).find((entry) => entry.url === url);
+  if (!chat) throw new Error("chat is not registered in this agent session");
+  const activeChats = { ...saved.activeChats };
+  if (activeChats[agentSessionId] === url) delete activeChats[agentSessionId];
+  const chats = listChats(saved).filter((entry) => entry.url !== url);
+  return { ...saved, chats, activeChats, url: saved.url === url ? undefined : saved.url, savedAt: new Date().toISOString() };
 }
 
 export interface SessionPatch {
@@ -256,13 +295,25 @@ export function mergeSession(previous: SavedSession | null, patch: SessionPatch)
         patch.checkpoint.nextExpectedStep ?? previous?.checkpoint?.nextExpectedStep,
         CHECKPOINT_LIMITS.nextExpectedStep
       ),
-      chatUrl: patch.checkpoint.chatUrl ?? previous?.checkpoint?.chatUrl ?? url,
+      chatUrl: patch.checkpoint.chatUrl ?? patch.url ?? previous?.checkpoint?.chatUrl ?? url,
       projectUrl: patch.checkpoint.projectUrl ?? previous?.checkpoint?.projectUrl ?? projectUrl,
+      updatedAt: new Date().toISOString(),
+    };
+  } else if (
+    checkpoint &&
+    patch.url !== undefined &&
+    (patch.taskId === undefined || patch.taskId === checkpoint.taskId)
+  ) {
+    checkpoint = {
+      ...checkpoint,
+      chatUrl: patch.url,
       updatedAt: new Date().toISOString(),
     };
   }
 
   return {
+    chats: previous?.chats,
+    activeChats: previous?.activeChats,
     url,
     title: patch.title ?? previous?.title,
     taskId: patch.taskId ?? previous?.taskId,
@@ -283,6 +334,8 @@ export function clearChatPointer(workspaceId: string): { cleared: boolean; keptP
   const view = resolveConversation(previous);
   if (view.mode === "project" && view.projectUrl) {
     writeSession(workspaceId, {
+      chats: previous.chats,
+      activeChats: previous.activeChats,
       conversationMode: "project",
       projectUrl: view.projectUrl,
       connectorName: previous.connectorName,
@@ -290,6 +343,10 @@ export function clearChatPointer(workspaceId: string): { cleared: boolean; keptP
       savedAt: new Date().toISOString(),
     });
     return { cleared: true, keptProject: true };
+  }
+  if (previous.chats?.length) {
+    writeSession(workspaceId, { ...previous, url: undefined, savedAt: new Date().toISOString() });
+    return { cleared: true, keptProject: false };
   }
   fs.rmSync(sessionFile(workspaceId), { force: true });
   return { cleared: true, keptProject: false };
