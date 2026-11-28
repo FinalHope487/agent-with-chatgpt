@@ -34,15 +34,23 @@ routine small tasks stay with you as specified below.
 ## When to bring in ChatGPT
 
 Within that default, you decide by task scope: when to call ChatGPT, whether to open a new ChatGPT
-chat or continue one, and what result to ask for. The MCP connector supports scoped
-file mutations, but within this Skill's workflow ChatGPT works as a read-only planner
-and reviewer. You keep ownership of every file change, command, test and commit; do
-not delegate execution through the MCP write tools. Their availability does not change
-the C2C execution boundary. When you involve ChatGPT in a task that mixes read-only
-and implementation work, it takes only the read-only part (planning, investigation,
-review); you keep every edit and command.
+chat or continue one, and what result to ask for. The MCP connector can write files, but
+by default ChatGPT does not: it works as a read-only planner and reviewer, and you own
+every file change, command, test and commit. Writing is off until the user approves it
+for the workspace. The one case where you hand ChatGPT a file change is an explicit
+user request for it (see **Workflow: writes by ChatGPT** in your reference document);
+without such a request, the tools being available changes nothing. When you involve
+ChatGPT in a task that mixes read-only and implementation work, it takes only the
+read-only part (planning, investigation, review); you keep every edit and command
+unless the user asked otherwise.
 Explicit user requests and the ChatGPT-loop workflow in your reference document
 take precedence over the defaults below.
+
+For `.docx`, use `read_document`, not the text-only `read_file`; use `read_document_image` for images or layout.
+`edit_document` is a write tool: use it only on explicit user request, with `workspace.write`, local write consent,
+project write policy, protected-path checks and `expected_sha256`, just like other writes.
+Use document tools only for trusted files. Missing dependencies (Python+lxml, Word, Poppler) return structured errors;
+install them locally when needed, never through ChatGPT or MCP. See `docs/document-access.md` in the checkout.
 
 Default, when the user has given no preference:
 

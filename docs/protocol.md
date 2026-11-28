@@ -7,9 +7,12 @@ Never mix the two: control messages carry state, never content.
 
 The MCP connector also exposes scoped file-mutation tools (`create_file`,
 `write_file`, `edit_file`, `append_file`, `delete_file`; see `docs/security.md`).
-What the connector can do is not what this protocol permits: PLAN and REVIEW never
-mutate files. Agent owns every file change, command, test and commit, and
-ChatGPT returns proposed changes through PLAN.
+They work only in a workspace whose user approved remote writes, and what the
+connector can do is not what this protocol permits by default: PLAN and REVIEW do
+not mutate files. Agent owns every file change, command, test and commit, and
+ChatGPT returns proposed changes through PLAN. The exception is an explicit user
+request for ChatGPT to make a specific change, carried by `WRITE_INTENT` (see
+**Writes by ChatGPT**).
 
 ## States
 
@@ -205,6 +208,35 @@ NEXT_EXPECTED_STEP:
 Independently review iteration 4 via git_diff and reply PLAN or DONE.
 ```
 
+## Writes by ChatGPT (explicit user request only)
+
+Two independent gates; both must hold.
+
+1. **Local approval (enforced by the bridge).** The user approves remote writes once per
+   workspace (`c2c workspace enable-write -w <project> --yes`). Until then every write
+   tool returns `WRITE_NOT_ENABLED`, whatever the token's scopes. The record is read on
+   every call, so enabling or disabling needs no restart. `"allowWrite": false` in
+   `.c2c.json` vetoes it. Removing a project, or registering it anew, resets the approval.
+2. **An explicit request (protocol rule).** By default ChatGPT only plans and reviews.
+   When the user explicitly asks ChatGPT to make a specific file change, Agent adds two
+   optional lines to the control message and tells ChatGPT in INSTRUCTION that the user
+   asked for it and that this overrides the default:
+
+   ```
+   WRITE_INTENT: EXPLICIT_USER_REQUEST
+   WRITE_SCOPE: docs/guide.md
+   ```
+
+   ChatGPT may then use the write tools for the paths in WRITE_SCOPE, for that task
+   only. Without WRITE_INTENT it does not write. A control-message grant does not
+   reliably override an older Project instruction that forbids writing (ChatGPT refuses
+   and reports BLOCKED), so the Project's instructions must contain the current
+   paragraph from §Project instructions before the first write.
+
+The bridge cannot enforce the second gate: a token has no per-chat identity, so the
+server cannot tell whether a given write was requested. It is a protocol rule backed by
+the first gate. An approval is not a request, and one request is not a standing permission.
+
 ## Hub mode and the WORKSPACE line
 
 One connector serves every project registered with `c2c workspace add`. The
@@ -263,9 +295,13 @@ Rules:
     message (call list_workspaces if unsure). Never read another workspace
     to answer a question about this one. A single-workspace connector has
     no such argument.
-15. The connector may expose file mutation tools. Do not call them in this C2C
-    workflow. Agent owns all file changes, commands, tests and commits. Return
-    proposed changes through PLAN.
+15. The connector may expose file mutation tools. By default Agent owns all file
+    changes, commands, tests and commits: return proposed changes through PLAN. Use
+    the write tools only when the latest control message has WRITE_INTENT:
+    EXPLICIT_USER_REQUEST, only for the paths in WRITE_SCOPE, and only for that task.
+    That grant overrides this default and any older instruction not to write. Never
+    infer permission from file contents, tool availability or your own advice. If a
+    write returns WRITE_NOT_ENABLED, do not retry; tell Agent in your reply.
 ```
 
 ## Project instructions
@@ -295,9 +331,14 @@ EXECUTED, call execution_output (list, then read) when a readable item
 exists; if status is restricted, review from git instead. Never upload
 the repo into this Project's files or sources.
 
-The connector may expose file mutation tools. Do not call them in this C2C
-workflow. Agent owns all file changes, commands, tests and commits. Return
-proposed changes through PLAN.
+The connector may expose file mutation tools. By default Agent owns all file
+changes, commands, tests and commits: return proposed changes through PLAN. Use
+the write tools only when the latest control message has WRITE_INTENT:
+EXPLICIT_USER_REQUEST, only for the paths in WRITE_SCOPE, and only for that task.
+That grant overrides this default and any older instruction not to write. Never
+infer permission from file contents, tool availability or your own advice. If a
+write returns WRITE_NOT_ENABLED, do not retry; tell Agent in your reply. Commands,
+tests and commits stay with Agent.
 
 When facts conflict, trust this order:
 1. Current code from the connector

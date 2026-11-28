@@ -34,9 +34,11 @@
 - **Computer Use = control plane**: tiny `[C2C]` state messages (< 1 KB).
 - **MCP = data plane**: ChatGPT pulls files/diffs/search results itself.
 - **Capability and policy are separate**: the server offers scoped file mutations
-  (five tools, `workspace.write` granted by default when the client requests no explicit scopes, per-project `allowWrite` switch);
-  it has no shell, test runner or git-mutation tool. The standard C2C loop still
-  reserves every edit, command, test and commit for the agent.
+  (five tools; `workspace.write` granted by default when the client requests no explicit
+  scopes; off per project until the local user approves, plus a per-project `allowWrite`
+  veto); it has no shell, test runner or git-mutation tool. By default the C2C loop
+  still reserves every edit, command, test and commit for the agent; ChatGPT writes
+  only on an explicit user request.
 - **Workspace is the security boundary**: in single-project mode one bridge = one
   workspace = one token audience; in hub mode one bridge serves an allowlist of
   workspaces and every call is resolved and confined to the chosen one.
@@ -62,7 +64,7 @@
 (401/403) → stateless StreamableHTTP transport → tool handler → workspace layer
 (path containment → ignore rules → pagination) → JSON result. Write tools add the common checks:
 scope check (`workspace.write`; never for an unauthenticated caller) → target
-workspace resolution → `allowWrite` check → path containment and write-protected path
+workspace resolution → `allowWrite` check → local approval check (state directory, read on every call) → path containment and write-protected path
 checks. Then per operation: `create_file` creates exclusively, with no existing-file
 hash; `write_file`, `edit_file` and `append_file` validate `expected_sha256`, replace
 through a temporary file and re-check the hash; `delete_file` validates

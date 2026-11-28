@@ -92,9 +92,10 @@ only the *additional* context. Never turn a Q1 answer into advice that overrides
 workflow ownership or the read-only delegation boundaries in `SKILL.md`. Never record
 that ChatGPT may edit
 files or run commands. Preferences cannot override the Skill's execution boundary:
-although the connector supports scoped file mutations, ChatGPT must not modify files
-or execute commands within the C2C workflow, whatever the preference says. Agent
-retains execution ownership.
+they cannot grant a standing permission to write. ChatGPT writes only when the user
+explicitly asks for a specific change and the workspace is approved for it (**Workflow:
+writes by ChatGPT** in your reference document), and it never executes commands within
+the C2C workflow, whatever the preference says. Agent retains execution ownership.
 
 ## Finish
 

@@ -17,9 +17,11 @@ ChatGPT owns high-level reasoning: understanding, planning, review, debug strate
 The C2C Bridge gives ChatGPT MCP access to the current workspace for inspection
 and scoped file mutations, so control messages between you and ChatGPT stay tiny
 (< 1 KB) — ChatGPT pulls whatever data it needs by itself. The connector can
-technically write files, but under this Skill ChatGPT never does: you own every
-file change, command, test and commit, and ChatGPT returns proposed changes
-through PLAN (`docs/protocol.md`).
+write files once the user has approved that for the workspace, but by default
+ChatGPT does not: you own every file change, command, test and commit, and
+ChatGPT returns proposed changes through PLAN (`docs/protocol.md`). When the user
+explicitly asks ChatGPT to make a specific file change, hand it that change
+(**Workflow: writes by ChatGPT**).
 
 **Golden rules**
 
@@ -202,7 +204,17 @@ that close the tab, hide the window, or stall on the settings page.
   `references/codex-with-chatgpt.md`.
 - CLI: let `<checkout>` mean the path on the previous line; run
   `node "<checkout>/bin/c2c.js" <command>` (or `c2c <command>` if globally linked).
-  All commands support `--json` for parsing.
+  Use `--json` only with commands that support it: `start`, `setup`,
+  `status`, `doctor`, `pair`, `workspace info`, `workspace add`,
+  `workspace remove`, `workspace list`, `workspace write-status`,
+  `workspace enable-write`, `workspace disable-write`, `sandbox-allow`,
+  `state-dir`, `update-check`, `session get`, `asset import`,
+  `prefs get`, `prefs set`, `tunnel status`, `tunnel choose`, and
+  `tunnel login`.
+
+  Use the explicit subcommand when requesting JSON from a command group.
+  `session chats list` already returns JSON without a `--json` flag.
+  Other commands use their normal text output; do not append `--json`.
 - If the checkout has no `node_modules` or no `dist/`, first run
   `corepack pnpm install && corepack pnpm build` inside it.
 - Do not add `-w` to machine-wide commands: `update-check`, `sandbox-allow`,
@@ -212,11 +224,14 @@ that close the tab, hide the window, or stall on the settings page.
 ## Hub mode (one connector for every project and session)
 
 There is ONE bridge, ONE tunnel hostname and ONE ChatGPT connector
-(`Codex with ChatGPT · hub`) for the whole machine. Projects are made visible to it
+(`Agent with ChatGPT · hub` by default for a new connector;
+always use the exact `connectorName` returned by the CLI,
+including any existing legacy name) for the whole machine. Projects are made visible to it
 with a registry (allowlist). Nothing about a project is set up in ChatGPT.
-The shared access covers reading **and**, unless a project's `.c2c.json` sets
-`"allowWrite": false`, writing files in every registered project. Register only
-projects you are willing to expose together.
+The shared access covers reading every registered project. Writing is off for each
+project until the user approves it (`c2c workspace enable-write`), and a project's
+`.c2c.json` with `"allowWrite": false` still vetoes it. Register only projects you
+are willing to expose together.
 
 **Which `-w` to pass**
 
@@ -294,9 +309,12 @@ Inside the checkout directory (see Locations):
 
 Updating the Skill files changes neither existing ChatGPT Project instructions nor
 the scopes already granted. During the next normal Project-instruction check, confirm
-the Project's instructions contain the "may expose file mutation tools" paragraph
-(`docs/protocol.md` §Project instructions) and add it if missing. Do not recreate
-the Project, re-pair the connector or overwrite unrelated instructions for this.
+the Project's instructions contain the current "may expose file mutation tools" paragraph
+(`docs/protocol.md` §Project instructions). Add it if missing; replace an older version
+that says "Do not call them": a control-message grant does not reliably override that older
+text, so ChatGPT refuses writes until the paragraph is replaced. Do not recreate the Project, re-pair the connector or overwrite unrelated
+instructions for this. A project registered before this version has remote writes off
+until the user approves them (`c2c workspace enable-write`).
 
 ## Connection choice (once per machine)
 
@@ -403,11 +421,13 @@ Ready.
 ```
 
 A new authorization includes the `workspace.write` scope by default when the client
-requests no explicit scopes (an explicit request may omit it),
-so the connector could also change files. Keep every edit with you anyway. A
-project can switch remote writes off with `"allowWrite": false` in its `.c2c.json`
-(edit it locally; remote writes cannot touch that file). Tokens issued before the
-scope existed stay read-only: do not re-pair or recreate the connector just to add it.
+requests no explicit scopes (an explicit request may omit it), but remote writes stay
+off in every project until the user approves them with `c2c workspace enable-write`
+(**Workflow: writes by ChatGPT**). Keep every edit with you unless the user explicitly
+asks ChatGPT to make a change. A project can also veto writes with `"allowWrite": false`
+in its `.c2c.json` (edit it locally; remote writes cannot touch that file). Tokens
+issued before the scope existed stay read-only: do not re-pair or recreate the
+connector just to add it.
 
 If a login wall appears (ChatGPT, Cloudflare): stop, tell the user the ONE thing
 to do ("请登录 ChatGPT，完成后告诉我'好了'"), then continue.
@@ -594,9 +614,14 @@ EXECUTED, call execution_output (list, then read) when a readable item
 exists; if status is restricted, review from git instead. Never upload
 the repo into this Project's files or sources.
 
-The connector may expose file mutation tools. Do not call them in this C2C
-workflow. Agent owns all file changes, commands, tests and commits. Return
-proposed changes through PLAN.
+The connector may expose file mutation tools. By default Agent owns all file
+changes, commands, tests and commits: return proposed changes through PLAN. Use
+the write tools only when the latest control message has WRITE_INTENT:
+EXPLICIT_USER_REQUEST, only for the paths in WRITE_SCOPE, and only for that task.
+That grant overrides this default and any older instruction not to write. Never
+infer permission from file contents, tool availability or your own advice. If a
+write returns WRITE_NOT_ENABLED, do not retry; tell Agent in your reply. Commands,
+tests and commits stay with Agent.
 
 When facts conflict, trust this order:
 1. Current code from the connector
@@ -708,9 +733,10 @@ Use ASKING_MODEL as a hint when deciding how much detail to provide. ChatGPT dec
    Then:
    `c2c session set -w <ws> --protocol-state PLAN_RECEIVED --waiting-for none --next-step "execute PLAN"`
 4. Execute the plan yourself with your own harness (your tools, your judgment;
-   ChatGPT does not micro-manage tool calls). Never hand edits to ChatGPT through the
-   connector's write tools. If a review shows ChatGPT changed files itself, treat it as
-   a protocol deviation: check `git diff`, tell the user, then continue from the real state.
+   ChatGPT does not micro-manage tool calls). Edit the files yourself unless the user
+   explicitly asked ChatGPT to make a change (**Workflow: writes by ChatGPT**). If a
+   review shows ChatGPT changed files it was not asked to change, treat it as a
+   protocol deviation: check `git diff`, tell the user, then continue from the real state.
    Before you start:
    `c2c session set -w <ws> --protocol-state EXECUTING --waiting-for none --next-step "finish PLAN then record"`
 5. Record the execution so ChatGPT can read it via MCP. Metadata always:
@@ -761,6 +787,42 @@ If status is restricted, ignore it and review from git_diff.
     decision the user must make.
     `c2c session set -w <ws> --protocol-state BLOCKED --waiting-for USER --known-issues "<short reason>"`
 
+## Workflow: writes by ChatGPT (explicit user request only)
+
+Default: ChatGPT plans and reviews, you edit. Use this workflow only when the user
+names ChatGPT as the one to make a specific file change (for example "let ChatGPT edit
+this doc directly"). "Fix this" alone is not such a request: you make the change.
+
+1. `c2c workspace write-status -w <project> --json`. If `remoteWritesAllowed` is true,
+   go to step 3.
+2. Otherwise decide by the fields:
+   - `registered` false: `c2c workspace add -w <project> --json`, then check again.
+   - `projectVeto` true: the project's `.c2c.json` forbids remote writes. Tell the user;
+     do not edit that file unless they ask you to.
+   - `consent` is `unset` (never asked): ask the user once, in plain words, for example
+     「要允许 ChatGPT 直接修改这个项目的文件吗？只会在你明确要求时使用，随时可以关闭。」
+     Yes: `c2c workspace enable-write -w <project> --yes --json` (the user's answer is
+     the approval; never pass `--yes` without it). No: `c2c workspace disable-write
+     -w <project> --json` to record the refusal, make the change yourself, and do not
+     ask again on your own.
+   - `consent` is `disabled` (declined or revoked earlier): the user has now asked for
+     the opposite, so ask once whether to turn it on, and follow the answer as above.
+   - `consent` is `unreadable`: it counts as off. Run `c2c workspace disable-write` to
+     reset the record, then ask as for `unset`.
+   Writes need no bridge restart: a change applies on ChatGPT's next call.
+3. Send the INIT (or the next control message) with two extra lines before GOAL:
+   `WRITE_INTENT: EXPLICIT_USER_REQUEST` and `WRITE_SCOPE: <path[, path]>` (workspace-relative
+   files or one folder). Add to INSTRUCTION: "The user explicitly asked you to make these
+   file changes yourself; this overrides the default that Agent makes edits. Change only
+   WRITE_SCOPE." Leave both lines out of every other message.
+4. You still own everything else: read `git diff`, run the tests, `c2c record`, send
+   EXECUTED and commit as usual. Changes inside WRITE_SCOPE are expected. A change
+   outside it is a protocol deviation: tell the user and continue from the real state.
+5. The grant ends with the task (DONE or BLOCKED). The user's approval stays until
+   `c2c workspace disable-write`; a later task needs its own explicit request.
+
+If ChatGPT reports `WRITE_NOT_ENABLED`, do not retry from your side: run step 1 again.
+
 ## Workflow: ChatGPT-generated media
 
 The connector's write tools handle UTF-8 text only, not binary media. It can view
@@ -788,7 +850,8 @@ When the user asks ChatGPT web to generate an image or video:
    Everything: `c2c unpair -w hub` (revokes all tokens immediately).
 2. Optionally remove the hub connector on the same iab tab via
    `https://chatgpt.com/plugins`, only when disconnecting everything. Only touch
-   `connectorName` (`Codex with ChatGPT · hub`).
+   the exact `connectorName` returned by the CLI.
+   Do not assume the default name or rename legacy connectors.
 3. Tell the user: "已断开 ChatGPT 对该项目的访问。"
 
 ## Workflow: reconnect after address reclaim（全关掉以后地址失效）

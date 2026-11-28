@@ -1,10 +1,14 @@
 # Troubleshooting
 
+Server-side commands in this guide target the shared Hub connector and require
+`-w hub`. If you intentionally use a standalone single-workspace bridge, use
+`-w <workspace>` instead for server-side commands.
+
 For an MCP tool error `-32603: Internal error`, [capture the error and logs
 first](#mcp-tool-returns--32603-internal-error). For other symptoms, start with:
 
 ```
-c2c doctor
+c2c doctor -w hub --json
 ```
 
 It checks Node, workspace, bridge, MCP, OAuth and tunnel — and repairs what it
@@ -81,8 +85,8 @@ existing connector and authorization were reused. Both connections then passed
 `list_workspaces` and `workspace_info` with an ID matching the registration.
 
 ### "Bridge 未运行"
-`c2c start` (or let doctor do it). Bridge logs:
-`c2c logs`, or verbose: `c2c logs --verbose`.
+`c2c start -w hub` (or let doctor do it). Bridge logs:
+`c2c logs -w hub`, or verbose: `c2c logs -w hub --verbose`.
 
 If doctor says the bridge state is **uncertain** (无法确认), do not start a
 second bridge and do not Delete the ChatGPT connector. Wait and run doctor
@@ -109,8 +113,8 @@ For the C2C repository itself, verify the checkout and installed Skill path,
 rebuild with `corepack pnpm install && corepack pnpm build`, then run:
 
 ```
-c2c doctor --json -w <workspace>
-c2c status --json -w <workspace>
+c2c doctor -w hub --json
+c2c status -w hub --json
 ```
 
 If those checks are healthy but the separate Web GPT launcher or model picker
@@ -120,7 +124,7 @@ the saved route as a workaround: the launcher owns its route backup and is
 expected to restore it when its Bridge is turned off.
 
 ### Everything was quit and ChatGPT can no longer connect
-Quitting Codex / the terminal stops the public address. The next `c2c doctor`
+Quitting Codex / the terminal stops the public address. The next `c2c doctor -w hub --json`
 starts a new address and sets `chatgptRepair.needed`. The Skill should tell the
 user that the old address expired, then **Delete** THIS workspace's
 connector (`chatgptRepair.connectorName`) and create it again with the new
@@ -128,7 +132,7 @@ address (never click Reconnect — the old URL is dead). Other workspaces keep
 their own connectors so two projects can stay connected at once.
 
 Mint the pairing code only when the ChatGPT Authorize form is on screen
-(`c2c pair`). After the connector is recreated, doctor being green is not
+(`c2c pair -w hub --json`). After the connector is recreated, doctor being green is not
 enough: the saved ChatGPT conversation must pass `workspace_info` again. If
 that old chat still cannot read the workspace, open a new chat in the same
 Project (or switch long-chat) and continue there.
@@ -141,8 +145,8 @@ Fixed ChatGPT pages for first-time setup and later repair (do not hunt the UI):
   https://chatgpt.com/plugins (then 新增 → 新增自訂 MCP 伺服器)
 
 ### Tunnel URL unreachable / ChatGPT says the connector is broken
-Same as above: `c2c doctor`, then Delete + recreate THIS workspace's
-connector if `chatgptRepair.needed`. Mint a pairing code with `c2c pair` only
+Same as above: `c2c doctor -w hub --json`, then Delete + recreate THIS workspace's
+connector if `chatgptRepair.needed`. Mint a pairing code with `c2c pair -w hub --json` only
 when the Authorize form is on screen.
 If this workspace uses a stable hostname, doctor sets `namedRepair` instead —
 re-login to Cloudflare (`c2c tunnel login`) and doctor again. Do not Delete
@@ -151,19 +155,22 @@ the connector; the address did not change.
 ### I have a Cloudflare domain and want a stable hostname
 During first-time setup (or the next coding session, once), say you have a
 Cloudflare account and give the domain. Codex opens a browser for Cloudflare
-login, then keeps `c2c-<project>.your-domain.com`. To stay on the temporary
+login, then keeps a stable hostname on that domain: `c2c-<project>.your-domain.com`,
+or `c2c-hub-<first 6 characters of the hub id>.your-domain.com` for the shared Hub
+(the id prefix keeps two Hubs on one domain apart; `c2c tunnel status -w hub --json`
+prints the exact `hostname`). To stay on the temporary
 address, say you do not have a domain. Switching later: tell Codex you want
-the stable hostname; it runs `c2c tunnel choose --mode named --zone <domain>`.
+the stable hostname; it runs `c2c tunnel choose -w hub --mode named --zone <domain>`.
 
 ### "配对码无效/过期"
 Pairing codes are one-time and expire after ~5 minutes. Generate one only
 when the ChatGPT Authorize page is ready:
 
 ```
-c2c pair
+c2c pair -w hub --json
 ```
 
-Older codes become invalid immediately. Do not mint a code during `c2c doctor`.
+Older codes become invalid immediately. Do not mint a code during `c2c doctor -w hub`.
 
 ### Temporary address keeps dropping on a UDP-filtered network
 cloudflared defaults to QUIC. If the tunnel reconnects over and over on a
@@ -171,7 +178,7 @@ corporate network, set `C2C_TUNNEL_PROTOCOL=http2` and restart the bridge.
 Leave it unset to keep cloudflared's default.
 
 ### ChatGPT gets 401 on every tool call
-The access token expired and refresh failed (e.g. after `c2c unpair` or a
+The access token expired and refresh failed (e.g. after `c2c unpair -w hub` or a
 long offline period). Delete THIS workspace's connector if the address also
 changed; otherwise run Authorize again in ChatGPT and enter a fresh pairing
 code. Never use Reconnect when the public address has been replaced.
@@ -193,7 +200,7 @@ default sandbox may not be able to write there, so each new chat looks like a
 health-check failure. Claude Code: allow that directory in its sandbox/permissions.
 Codex: see below.
 
-`c2c setup`, `c2c doctor` and `c2c sandbox-allow` add that directory to
+`c2c setup -w hub`, `c2c doctor -w hub` and `c2c sandbox-allow` add that directory to
 `[sandbox_workspace_write].writable_roots` in `<codex-home>/config.toml`, where
 `<codex-home>` is a non-empty `CODEX_HOME` when set, otherwise `~/.codex`
 (`%USERPROFILE%\.codex` on Windows). After that, later chats do not need
@@ -208,14 +215,14 @@ automatically.
 `cert.pem` and the Named Tunnel credential are different files. `cert.pem`
 proves that `cloudflared` has an account certificate; the tunnel still needs
 `%USERPROFILE%\.cloudflared\<TUNNEL-UUID>.json` (or the file selected by
-`TUNNEL_CRED_FILE`) to run. `c2c doctor --json` reports whether the certificate
+`TUNNEL_CRED_FILE`) to run. `c2c doctor -w hub --json` reports whether the certificate
 is missing, the credential is missing or unreadable, the JSON is invalid, or
 the saved Tunnel ID does not match. It never prints credential contents or
 repairs the file automatically.
 
 When the diagnostic says the credential is missing, recover the credential for
 the existing Tunnel with `cloudflared tunnel token --cred-file` and then run
-`c2c doctor` again. Do not paste the generated credential into ChatGPT or a
+`c2c doctor -w hub --json` again. Do not paste the generated credential into ChatGPT or a
 project file.
 
 ### Reading a file returns ACCESS_DENIED_SENSITIVE_FILE
@@ -232,7 +239,8 @@ values and what to do:
 | Code | Meaning and response |
 | --- | --- |
 | `INSUFFICIENT_SCOPE` | The token has no `workspace.write` (older tokens never had it), or the call was unauthenticated. Re-authorize only if direct writing is wanted |
-| `WRITE_DISABLED` | The project's `.c2c.json` has `allowWrite` set to anything but `true`. Respect it; change it locally, with the user's approval. A single-project bridge reads `.c2c.json` at startup, so restart it for a change to apply |
+| `WRITE_DISABLED` | The project's `.c2c.json` has `allowWrite` set to anything but `true`. Respect it; change it locally, with the user's approval. A single-project bridge reads `.c2c.json` at startup, so restart it for a change to apply; hub mode reads it on every call |
+| `WRITE_NOT_ENABLED` | The local user has not approved remote writes for this project (never asked, declined, revoked, or the record is unreadable). Do not retry. Check `c2c workspace write-status -w <project> --json`; only when the user explicitly asked ChatGPT to make a change, follow **Workflow: writes by ChatGPT**. A change applies on the next call, with no restart |
 | `WRITE_PROTECTED_PATH` | `.git`, `.gitmodules`, `.c2c.json`, `.c2cignore` and `.c2c/` are intentionally off limits. Do not work around it |
 | `ACCESS_DENIED_SENSITIVE_FILE` | A sensitive-file pattern or `.c2cignore` matches the path |
 | `PATH_OUTSIDE_WORKSPACE`, `INVALID_PATH` | The path escapes the workspace or uses a refused spelling (on Windows: `:`, trailing dot or space, device names) |
@@ -244,7 +252,40 @@ values and what to do:
 | `FILE_TOO_LARGE`, `CONTENT_TOO_LARGE` | New content is limited to 1 MiB per call; files above 5 MiB cannot be changed |
 | `BINARY_FILE`, `INVALID_TEXT` | Text changes need valid UTF-8 without NUL characters (delete accepts any regular file) |
 | `NOT_A_FILE`, `FILE_NOT_FOUND` | The target is a directory or does not exist |
-| `WRITE_FAILED` | The file system refused the operation (the errno is in the message). Check permissions, a locked file, and `c2c logs` |
+| `WRITE_FAILED` | The file system refused the operation (the errno is in the message). Check permissions, a locked file, and `c2c logs -w hub` |
+
+### Document tools fail
+
+Document tools support only trusted DOCX files. See
+[Document access](document-access.md) for limits, dependencies and rendering
+caveats. Install or configure missing dependencies locally on the bridge host,
+not through ChatGPT or MCP. A dependency failure is not a connector failure.
+
+| Code | Meaning and response |
+| --- | --- |
+| `UNSUPPORTED_DOCUMENT` | Only .docx is supported. Select a DOCX file |
+| `DOCUMENT_PYTHON_UNAVAILABLE` | Python could not start. Check the executable on PATH or set `C2C_PYTHON_PATH` locally |
+| `DOCUMENT_LXML_UNAVAILABLE` | lxml could not be imported. Install it locally in the selected Python environment (see scripts/document-access/requirements.txt), or point `C2C_PYTHON_PATH` at a Python with lxml |
+| `DOCUMENT_WORD_UNAVAILABLE` | PowerShell or Word startup failed. Check the local Windows Word installation and COM availability |
+| `DOCUMENT_RENDER_UNSUPPORTED` | Word rendering is unsupported on this OS. Editing and page rendering require Windows with Word |
+| `DOCUMENT_PDFTOPPM_UNAVAILABLE` | Poppler pdftoppm could not start. Check its local installation or set `C2C_PDFTOPPM_PATH` |
+| `DOCUMENT_WORKER_TIMEOUT` | A worker exceeded its timeout (Python/pdftoppm 30 s, Word 60 s). Check local diagnostics and document complexity |
+| `DOCUMENT_WORKER_FAILED` | Other worker failure, including unclassified dependency errors. Inspect the diagnostic and local logs; do not bypass candidate validation |
+| `DOCUMENT_OUTPUT_LIMIT` | Worker stdout exceeded 100 MiB. Use a smaller document; block pagination does not reduce parser output |
+| `DOCUMENT_REJECTED` | The parser rejected ZIP/XML or disallowed package content. Inspect the reason locally; never bypass the checks |
+| `DOCUMENT_EDIT_UNSUPPORTED` | Invalid or duplicate paragraph ID, mixed formatting, or unsupported edit structure. Read the document again and choose a supported plain-text paragraph |
+| `DOCUMENT_TEXT_MISMATCH` | Paragraph text differs from expected_text. Call `read_document` again, reassess and use the fresh sha256 and expected_text |
+| `IMAGE_NOT_FOUND` | Embedded image ID was not found. Use an ID returned by a fresh `read_document` |
+| `UNSUPPORTED_IMAGE` | Embedded image is not PNG or JPEG. Inspect a rendered page if appropriate |
+
+For `HASH_MISMATCH`, reread with `read_document` and reassess before retrying.
+For `WRITE_NOT_ENABLED` and other permission errors, follow the existing file
+mutation table above; do not retry without local consent. Read inputs are
+limited to 32 MiB, images/pages to 10 MiB, and edits to 5 MiB per file and
+1 MiB per edits JSON (`FILE_TOO_LARGE` / `CONTENT_TOO_LARGE`).
+For `FILE_NOT_FOUND`, check the document path or requested page.
+Missing Python or Poppler diagnostics may include local executable paths;
+review them before sharing.
 
 ### I cannot see Projects in the ChatGPT sidebar
 In the built-in ChatGPT browser, the agent opens **Chats → … → Organize by
@@ -261,8 +302,8 @@ long-chat instead. Each workspace has its own Project and its own connector.
 
 ### Completely stuck
 ```
-c2c stop
-c2c setup
+c2c stop -w hub
+c2c setup -w hub
 ```
 
 re-creates the bridge, tunnel and pairing session from scratch. Existing
