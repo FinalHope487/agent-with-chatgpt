@@ -62,6 +62,16 @@ describe("connectorNameFor", () => {
       })
     ).toBe("Agent with ChatGPT · Landing");
   });
+
+  it("uses the merged product name for a new hub connector", () => {
+    expect(
+      connectorNameFor({
+        workspaceName: "hub",
+        workspaceId: "abc123abc123",
+        hadEndpointBefore: false,
+      })
+    ).toBe("Agent with ChatGPT · hub");
+  });
 });
 
 describe("mcpUrlFromPublic", () => {

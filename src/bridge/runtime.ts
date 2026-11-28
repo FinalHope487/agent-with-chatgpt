@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { ensureDir, getStateDir, readJsonIfExists, writeSecureJson } from "../config/paths.js";
+import { getStateDir, readJsonIfExists, writeSecureJson } from "../config/paths.js";
 import { SERVICE_NAME, VERSION } from "../version.js";
 
 /**
@@ -21,7 +21,7 @@ export interface RuntimeState {
 }
 
 export function runtimeFile(workspaceId: string): string {
-  return path.join(ensureDir(path.join(getStateDir(), "runtime")), `${workspaceId}.json`);
+  return path.join(getStateDir(), "runtime", `${workspaceId}.json`);
 }
 
 export function writeRuntimeState(state: RuntimeState): void {
@@ -52,24 +52,28 @@ export async function probeBridge(
   port: number,
   timeoutMs = 2000
 ): Promise<HealthPayload | null> {
+  return (await probeBridgeHealth(port, timeoutMs)).health;
+}
+
+async function probeBridgeHealth(port: number, timeoutMs = 2000): Promise<{
+  health: HealthPayload | null;
+  permissionDenied?: boolean;
+}> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!response.ok) return null;
+    const response = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) return { health: null };
     const body = (await response.json()) as HealthPayload;
-    if (body.service !== SERVICE_NAME) return null;
-    return body;
-  } catch {
-    return null;
+    return { health: body.service === SERVICE_NAME ? body : null };
+  } catch (error) {
+    const code = (error as { cause?: NodeJS.ErrnoException }).cause?.code;
+    return { health: null, permissionDenied: code === "EACCES" || code === "EPERM" };
   }
 }
 
 export type BridgeObservation =
   | { state: "healthy"; runtime: RuntimeState }
   | { state: "stopped"; runtime: RuntimeState | null; reason: "runtime_missing" | "pid_missing" }
-  | { state: "unknown"; runtime: RuntimeState | null; reason: "probe_failed" | "pid_unknown" | "workspace_mismatch" };
+  | { state: "unknown"; runtime: RuntimeState | null; reason: "probe_failed" | "pid_unknown" | "workspace_mismatch" | "probe_permission_denied" };
 
 function observePid(pid: number): "present" | "missing" | "unknown" {
   if (!Number.isInteger(pid) || pid <= 0) return "unknown";
@@ -89,13 +93,14 @@ export async function findBridgeObservation(workspaceId: string): Promise<Bridge
   const runtime = readRuntimeState(workspaceId);
   if (!runtime) return { state: "stopped", runtime: null, reason: "runtime_missing" };
 
-  const health = await probeBridge(runtime.port);
+  const { health, permissionDenied } = await probeBridgeHealth(runtime.port);
   if (health && health.workspaceId === workspaceId) {
     return { state: "healthy", runtime };
   }
   if (health) {
     return { state: "unknown", runtime, reason: "workspace_mismatch" };
   }
+  if (permissionDenied) return { state: "unknown", runtime, reason: "probe_permission_denied" };
 
   const pid = observePid(runtime.pid);
   if (pid === "missing") return { state: "stopped", runtime, reason: "pid_missing" };

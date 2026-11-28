@@ -14,10 +14,14 @@ export type StateDirCheck =
  * fails with EPERM; the Skill tells the user which directory to allow, using
  * `stateDir` from this result.
  */
-export function checkStateDirWritable(stateDir: string = getStateDir()): StateDirCheck {
+export function checkStateDirWritable(stateDir: string = getStateDir(), probeWrite = true): StateDirCheck {
   const dir = path.resolve(stateDir);
   const probe = path.join(dir, `.write-probe-${process.pid}`);
   try {
+    if (!probeWrite) {
+      fs.accessSync(dir, fs.constants.W_OK);
+      return { ok: true, stateDir: dir };
+    }
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(probe, "ok", { mode: 0o600 });
     fs.rmSync(probe, { force: true });

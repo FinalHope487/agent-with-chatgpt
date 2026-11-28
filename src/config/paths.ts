@@ -11,6 +11,31 @@ export const STATE_DIR_NAME = "agent-with-chatgpt";
  * Order matters when both exist: the first one listed wins.
  */
 export const LEGACY_STATE_DIR_NAMES = ["claude-with-chatgpt", "codex-with-chatgpt"] as const;
+const STATE_DIR_NAMES = [STATE_DIR_NAME, ...LEGACY_STATE_DIR_NAMES];
+
+function hasRegisteredWorkspaces(dir: string): boolean {
+  const file = path.join(dir, "registry", "workspaces.json");
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw new Error(`Cannot inspect Hub registry at ${file}. Set C2C_STATE_DIR to the intended Hub.`, { cause: error });
+  }
+  let registry;
+  try {
+    registry = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Invalid Hub registry at ${file}. Set C2C_STATE_DIR to the intended Hub.`, { cause: error });
+  }
+  if (!Array.isArray(registry?.workspaces) || !registry.workspaces.every(
+    (entry: unknown) => entry && typeof entry === "object" &&
+      ["id", "name", "root", "addedAt"].every((key) => typeof (entry as Record<string, unknown>)[key] === "string"),
+  )) {
+    throw new Error(`Invalid Hub registry at ${file}. Set C2C_STATE_DIR to the intended Hub.`);
+  }
+  return registry.workspaces.length > 0;
+}
 
 function stateBaseDir(): string {
   const home = os.homedir();
@@ -34,6 +59,14 @@ export function getStateDir(): string {
   const override = process.env.C2C_STATE_DIR;
   if (override && override.trim() !== "") return path.resolve(override);
   const base = stateBaseDir();
+  if (process.platform === "win32" && /[\\/]Packages[\\/]openai\.codex_[^\\/]+[\\/]AC[\\/]#!sandbox\.[^\\/]+[\\/]?$/i.test(base)) {
+    const local = path.join(os.homedir(), "AppData", "Local");
+    const sandboxHub = STATE_DIR_NAMES.map((name) => path.join(base, name)).filter(hasRegisteredWorkspaces);
+    const userHub = STATE_DIR_NAMES.map((name) => path.join(local, name)).filter(hasRegisteredWorkspaces);
+    const candidates = [...sandboxHub, ...userHub];
+    if (candidates.length > 1) throw new Error("Multiple registered Hubs found. Set C2C_STATE_DIR to the intended Hub.");
+    if (candidates.length === 1) return candidates[0]!;
+  }
   const current = path.join(base, STATE_DIR_NAME);
   if (fs.existsSync(current)) return current;
   for (const legacy of LEGACY_STATE_DIR_NAMES) {
