@@ -11,3 +11,8 @@ coverage/
 
 # Personal ChatGPT involvement advice (written by the setup interview; never commit)
 agents-with-chatgpt-involvement.md
+
+# Local installed skill copy and git worktrees (this checkout is also the install location)
+/SKILL.md
+/references/
+/.worktrees/
