@@ -10,6 +10,12 @@ description: >
   whether a task (planning, read-only review or exploration, writing prose)
   should be handed to ChatGPT, and when the user asks to set up or change when
   ChatGPT should be used ("設定 ChatGPT 介入偏好").
+hooks:
+  PreToolUse:
+    - matcher: "Agent|Task"
+      hooks:
+        - type: command
+          command: 'node "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/agents-with-chatgpt/hooks/no-subagents.mjs"'
 ---
 
 # Agents with ChatGPT
