@@ -149,7 +149,22 @@ export interface GitDiffResult {
   hasMore: boolean;
   nextOffset: number | null;
   diff: string;
+  /**
+   * Set when git ran in a repository but the diff could not be produced. The
+   * diff is then empty and must not be read as "no changes".
+   */
+  error: { code: "GIT_COMMAND_FAILED" | "DIFF_TOO_LARGE"; message: string } | null;
+  /** Changed or untracked entries withheld by the sensitive-file policy. */
+  hidden: number;
+  /**
+   * Untracked files in scope (unstaged/head modes only). git diff never shows
+   * their content; read them with read_file.
+   */
+  untracked: string[];
+  untrackedTruncated: boolean;
 }
+
+const MAX_UNTRACKED_LISTED = 200;
 
 function getDiffModeArgs(mode: DiffMode): string[] {
   if (mode === "staged") return ["--cached"];
@@ -186,6 +201,28 @@ function isPathInScope(filePath: string, scope?: string): boolean {
   return filePath === scope || filePath.startsWith(scope + "/");
 }
 
+function emptyDiff(mode: DiffMode, isRepo: boolean): GitDiffResult {
+  return {
+    isRepo,
+    mode,
+    totalBytes: 0,
+    offset: 0,
+    returnedBytes: 0,
+    hasMore: false,
+    nextOffset: null,
+    diff: "",
+    error: null,
+    hidden: 0,
+    untracked: [],
+    untrackedTruncated: false,
+  };
+}
+
+function isInsideWorkTree(root: string): boolean {
+  const check = runGit(root, ["rev-parse", "--is-inside-work-tree"]);
+  return check.ok && check.stdout.trim() === "true";
+}
+
 export function gitDiff(
   target: GitTarget,
   opts: GitDiffOptions = {},
@@ -202,6 +239,12 @@ export function gitDiff(
   const maxBytes = Math.min(256 * 1024, Math.max(1024, Math.floor(opts.maxBytes ?? 64 * 1024)));
   const modeArgs = getDiffModeArgs(mode);
 
+  // Fail closed, but say so: an empty diff with no error reads as "no changes".
+  const failed = (
+    code: "GIT_COMMAND_FAILED" | "DIFF_TOO_LARGE",
+    message: string
+  ): GitDiffResult => ({ ...emptyDiff(mode, true), error: { code, message } });
+
   // 1. Full-workspace inventory using NUL separation and global rename detection
   const listArgs = [
     "diff",
@@ -214,18 +257,11 @@ export function gitDiff(
   ];
   const listResult = runGit(root, listArgs);
   if (!listResult.ok) {
-    return {
-      isRepo: false,
-      mode,
-      totalBytes: 0,
-      offset: 0,
-      returnedBytes: 0,
-      hasMore: false,
-      nextOffset: null,
-      diff: "",
-    };
+    if (!isInsideWorkTree(root)) return emptyDiff(mode, false);
+    return failed("GIT_COMMAND_FAILED", `git diff could not list changes (exit ${listResult.code}).`);
   }
 
+  let hidden = 0;
   const tokens = listResult.stdout.split("\0");
   const safePaths: string[] = [];
   for (let i = 0; i < tokens.length; ) {
@@ -239,36 +275,39 @@ export function gitDiff(
         const isSafe = !ignoreRules.isSensitive(oldPath) && !ignoreRules.isSensitive(newPath);
         // Layer 2: Scope - EITHER side in scope -> relevant
         const isRelevant = isPathInScope(oldPath, relPath) || isPathInScope(newPath, relPath);
-        if (isSafe && isRelevant) {
-          safePaths.push(oldPath, newPath);
-        }
+        if (!isRelevant) continue;
+        if (isSafe) safePaths.push(oldPath, newPath);
+        else hidden += 1;
       }
     } else {
       const filePath = tokens[i++];
-      if (filePath) {
-        const isSafe = !ignoreRules.isSensitive(filePath);
-        const isRelevant = isPathInScope(filePath, relPath);
-        if (isSafe && isRelevant) {
-          safePaths.push(filePath);
-        }
+      if (filePath && isPathInScope(filePath, relPath)) {
+        if (!ignoreRules.isSensitive(filePath)) safePaths.push(filePath);
+        else hidden += 1;
       }
     }
   }
 
-  if (safePaths.length === 0) {
-    return {
-      isRepo: true,
-      mode,
-      totalBytes: 0,
-      offset: 0,
-      returnedBytes: 0,
-      hasMore: false,
-      nextOffset: null,
-      diff: "",
-    };
+  // 2. Untracked files never appear in git diff; list them so a review does not miss them.
+  const untracked: string[] = [];
+  let untrackedTruncated = false;
+  if (mode !== "staged") {
+    const others = runGit(root, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", "."]);
+    if (!others.ok) {
+      return failed("GIT_COMMAND_FAILED", `git could not list untracked files (exit ${others.code}).`);
+    }
+    for (const filePath of others.stdout.split("\0")) {
+      if (!filePath || !isPathInScope(filePath, relPath)) continue;
+      if (ignoreRules.isSensitive(filePath)) hidden += 1;
+      else if (untracked.length < MAX_UNTRACKED_LISTED) untracked.push(filePath);
+      else untrackedTruncated = true;
+    }
   }
 
-  // 2. Fetch diffs for safe paths in bounded batches (path count + argv bytes)
+  const base: GitDiffResult = { ...emptyDiff(mode, true), hidden, untracked, untrackedTruncated };
+  if (safePaths.length === 0) return base;
+
+  // 3. Fetch diffs for safe paths in bounded batches (path count + argv bytes)
   const batches = chunkSafePaths(safePaths);
   let combinedDiff = "";
   let totalAggregateBytes = 0;
@@ -286,31 +325,15 @@ export function gitDiff(
     ];
     const diffResult = runGit(root, diffArgs);
     if (!diffResult.ok) {
-      // Fail closed on any batch error: never return partial silent success
-      return {
-        isRepo: false,
-        mode,
-        totalBytes: 0,
-        offset: 0,
-        returnedBytes: 0,
-        hasMore: false,
-        nextOffset: null,
-        diff: "",
-      };
+      // Fail closed on any batch error: never return a partial diff as complete
+      return { ...base, error: { code: "GIT_COMMAND_FAILED", message: `git diff failed (exit ${diffResult.code}).` } };
     }
     if (diffResult.stdout) {
       const chunkBytes = Buffer.byteLength(diffResult.stdout, "utf8");
       if (totalAggregateBytes + chunkBytes > MAX_AGGREGATE_DIFF_BYTES) {
-        // Fail closed on aggregate cap: do not fake a partial successful diff
         return {
-          isRepo: false,
-          mode,
-          totalBytes: 0,
-          offset: 0,
-          returnedBytes: 0,
-          hasMore: false,
-          nextOffset: null,
-          diff: "",
+          ...base,
+          error: { code: "DIFF_TOO_LARGE", message: "The diff exceeds 64 MiB. Narrow it with path." },
         };
       }
       combinedDiff += diffResult.stdout;
@@ -332,8 +355,7 @@ export function gitDiff(
   }
   const hasMore = offset + sliceLen < full.length;
   return {
-    isRepo: true,
-    mode,
+    ...base,
     totalBytes: full.length,
     offset,
     returnedBytes: sliceLen,

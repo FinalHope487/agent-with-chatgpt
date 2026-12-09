@@ -170,6 +170,10 @@ const gitDiffOutputSchema = {
   hasMore: z.boolean(),
   nextOffset: z.number().int().nonnegative().nullable(),
   diff: z.string(),
+  error: z.object({ code: z.string(), message: z.string() }).nullable(),
+  hidden: z.number().int().nonnegative(),
+  untracked: z.array(z.string()),
+  untrackedTruncated: z.boolean(),
 };
 
 const testStatusOutputSchema = {
@@ -475,7 +479,11 @@ export function createMcpServer(ctx: McpContext): McpServer {
       title: "Git diff",
       description:
         `Git diff with byte-offset pagination. mode: 'unstaged' (default), 'staged', or 'head' ` +
-        `(working tree vs HEAD). When hasMore is true, call again with offset=nextOffset. ${UNTRUSTED_NOTE}`,
+        `(working tree vs HEAD). When hasMore is true, call again with offset=nextOffset. ` +
+        `Untracked files are never in the diff: in unstaged/head mode they are listed in ` +
+        `"untracked"; read them with read_file. "hidden" counts entries withheld by the ` +
+        `sensitive-file policy. An error result means the diff could not be produced, not that ` +
+        `nothing changed. ${UNTRUSTED_NOTE}`,
       inputSchema: withWorkspace({
         mode: z.enum(["unstaged", "staged", "head"]).default("unstaged"),
         path: z.string().optional().describe("Limit the diff to one workspace-relative path"),
@@ -496,13 +504,13 @@ export function createMcpServer(ctx: McpContext): McpServer {
         if (args.path) {
           relPath = workspace.resolve(args.path).rel;
         }
-        return okStructured(
-          gitDiff(
-            workspace,
-            { mode: args.mode as DiffMode, offset: args.offset, maxBytes: args.max_bytes },
-            relPath
-          )
+        const result = gitDiff(
+          workspace,
+          { mode: args.mode as DiffMode, offset: args.offset, maxBytes: args.max_bytes },
+          relPath
         );
+        if (result.error) return fail(result.error.code, result.error.message);
+        return okStructured(result);
       } catch (error) {
         return mapError(error);
       }

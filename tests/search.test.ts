@@ -18,6 +18,8 @@ beforeAll(() => {
   write(root, "boundary.txt", "boundary-marker\n".repeat(3));
   write(root, "node_modules/pkg/hidden.txt", "boundary-marker\n");
   write(root, ".env", "NEEDLE-ALPHA=secret\n");
+  write(root, ".github/workflows/ci.yml", "run: dotfile-marker\n");
+  write(root, ".git/config", "dotfile-marker\n");
   write(root, "node_modules/pkg/index.js", "needle-alpha in dependencies\n");
   for (let i = 0; i < 30; i++) {
     write(root, `many/file-${i}.txt`, "needle-beta\nneedle-beta\n");
@@ -62,6 +64,14 @@ describe.each(engines())("search engine: %s", (engine) => {
     const paths = result.matches.map((match) => match.path);
     expect(paths.some((p) => p.includes(".env"))).toBe(false);
     expect(paths.some((p) => p.includes("node_modules"))).toBe(false);
+  });
+
+  it("searches dotfile directories but never .git", async () => {
+    configure();
+    const result = await searchWorkspace(ws, { query: "dotfile-marker" });
+    const paths = result.matches.map((match) => match.path);
+    expect(paths).toContain(".github/workflows/ci.yml");
+    expect(paths.some((p) => p.startsWith(".git/"))).toBe(false);
   });
 
   it("respects the limit", async () => {

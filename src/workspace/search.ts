@@ -78,6 +78,10 @@ async function searchWithRipgrep(
   const args = ["--json", "--max-filesize", "2M", "--max-count", String(limit + 1)];
   if (!opts.regex) args.push("-F");
   args.push("--smart-case");
+  // Dotfiles (.github/, .claude/, .eslintrc) are visible to list_directory and the
+  // node engine, so search them too. .git and sensitive files are still dropped:
+  // .git here, the rest by the isHidden filter below.
+  args.push("--hidden", "-g", "!.git");
   if (opts.glob) args.push("-g", opts.glob);
   args.push("--", opts.query, searchAbs);
 

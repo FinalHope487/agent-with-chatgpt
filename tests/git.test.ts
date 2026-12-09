@@ -294,3 +294,65 @@ describe("gitDiff pagination", () => {
     git(repo, "reset", "--hard", "HEAD");
   });
 });
+
+describe("gitDiff review completeness", () => {
+  it("lists untracked files in unstaged and head modes, never in staged", () => {
+    write(repo, "brand-new.ts", "export const fresh = 1;\n");
+    write(repo, "newdir/inner.ts", "export const inner = 1;\n");
+    write(repo, ".env.local", "SECRET=untracked-secret\n");
+    try {
+      for (const mode of ["unstaged", "head"] as const) {
+        const diff = gitDiff(repo, { mode });
+        expect(diff.untracked).toEqual(expect.arrayContaining(["brand-new.ts", "newdir/inner.ts"]));
+        expect(diff.untracked).not.toContain(".env.local");
+        expect(diff.hidden).toBeGreaterThanOrEqual(1);
+        expect(diff.untrackedTruncated).toBe(false);
+      }
+      expect(gitDiff(repo, { mode: "staged" }).untracked).toEqual([]);
+      expect(gitDiff(repo, { mode: "unstaged" }, "newdir").untracked).toEqual(["newdir/inner.ts"]);
+    } finally {
+      for (const p of ["brand-new.ts", "newdir/inner.ts", ".env.local"]) fs.rmSync(path.join(repo, p), { force: true });
+      fs.rmSync(path.join(repo, "newdir"), { recursive: true, force: true });
+    }
+  });
+
+  it("counts withheld sensitive changes in hidden", () => {
+    write(repo, ".env", "SECRET=1\n");
+    git(repo, "add", "-f", ".env");
+    write(repo, "hello.txt", "visible change\n");
+    git(repo, "add", "hello.txt");
+    try {
+      const diff = gitDiff(repo, { mode: "staged" });
+      expect(diff.hidden).toBe(1);
+      expect(diff.diff).toContain("visible change");
+      expect(diff.error).toBeNull();
+    } finally {
+      git(repo, "rm", "-f", "--cached", ".env");
+      fs.rmSync(path.join(repo, ".env"), { force: true });
+      git(repo, "reset", "hello.txt");
+      git(repo, "checkout", "--", "hello.txt");
+    }
+  });
+
+  it("reports a git failure as an error instead of an empty, clean diff", () => {
+    const unborn = makeTmpDir("git-unborn");
+    try {
+      git(unborn, "init");
+      write(unborn, "a.txt", "a\n");
+      git(unborn, "add", "a.txt");
+      // HEAD does not exist yet, so `git diff HEAD` fails inside a real repository.
+      const diff = gitDiff(unborn, { mode: "head" });
+      expect(diff.isRepo).toBe(true);
+      expect(diff.error?.code).toBe("GIT_COMMAND_FAILED");
+      expect(diff.diff).toBe("");
+    } finally {
+      cleanup(unborn);
+    }
+  });
+
+  it("keeps non-repositories as isRepo false without an error", () => {
+    const diff = gitDiff(plain, { mode: "unstaged" });
+    expect(diff.isRepo).toBe(false);
+    expect(diff.error).toBeNull();
+  });
+});
