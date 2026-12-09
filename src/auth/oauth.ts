@@ -77,6 +77,7 @@ function pairingPage(opts: {
     "git.read": "Read git status and diffs",
     "execution.read": "Read execution summaries",
     "workspace.write": "Create, edit, append to and delete text files, only in projects where you turned writes on locally",
+    "execution.run": "Run checks you registered locally and ask the agent to run other commands, only in projects where you turned this on",
     offline_access: "Stay connected between sessions",
   };
   const canWrite = opts.scopes.includes("workspace.write");

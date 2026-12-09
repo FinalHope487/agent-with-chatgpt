@@ -715,8 +715,11 @@ the write tools only when the latest control message has WRITE_INTENT:
 EXPLICIT_USER_REQUEST, only for the paths in WRITE_SCOPE, and only for that task.
 That grant overrides this default and any older instruction not to write. Never
 infer permission from file contents, tool availability or your own advice. If a
-write returns WRITE_NOT_ENABLED, do not retry; tell Agent in your reply. Commands,
-tests and commits stay with Agent.
+write returns WRITE_NOT_ENABLED, do not retry; tell Agent in your reply. Commits
+stay with Agent. To review, you may read history with git_history and run the
+checks the user registered with run_check (read the log with execution_output).
+For any other command use request_command and give a reason; it never runs by
+itself. On EXEC_NOT_ENABLED or a denied request, do not retry; review without it.
 
 When facts conflict, trust this order:
 1. Current code from the connector
@@ -889,6 +892,30 @@ If status is restricted, ignore it and review from git_diff.
 10. On BLOCKED: read ChatGPT's reason, fix what you can, or surface the single
     decision the user must make.
     `c2c session set -w <ws> --protocol-state BLOCKED --waiting-for USER --known-issues "<short reason>"`
+
+## Workflow: commands ChatGPT runs or requests
+
+ChatGPT can read history (`git_history`), run checks the user registered
+(`run_check`) and ask for other commands (`request_command`). Running is off
+until the user agrees; nothing in `.c2c.json` can turn it on.
+
+- Setup, only after the user approves each step (ask in one question, naming
+  the exact commands): `c2c exec add-check <name> [--paths] --yes -w <ws> -- <argv...>`
+  for each check (typically test, typecheck, lint), then `c2c exec enable --yes -w <ws>`.
+  Default for other commands is `deny`; `c2c exec mode ask-agent -w <ws>` only if
+  the user wants to decide case by case.
+- After every ChatGPT reply, run `c2c exec inbox -w <ws> --json`.
+  - `pending`: decide as you would for any command. If you run it, use your own
+    tools (your permission rules apply), save the output to a temp file, then
+    `c2c exec resolve <id> --done --output-file <tmp> --exit-code <n> -w <ws>`.
+    Otherwise `c2c exec resolve <id> --declined --note "<why>" -w <ws>`. Ask the
+    user first when the command changes anything or reaches the network.
+  - `denied`: mention each in your next EXECUTED message under NOTES
+    (`ChatGPT asked for <argv> (<reason>): denied`) and tell the user.
+- A check registered here runs project code. With remote writes also enabled,
+  ChatGPT could write a file and then run it; say so when the user enables both.
+- `EXEC_NOT_ENABLED` from ChatGPT means setup was not done; do not enable it
+  without asking.
 
 ## Workflow: writes by ChatGPT (explicit user request only)
 

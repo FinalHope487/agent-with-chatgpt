@@ -45,7 +45,9 @@
 | Cross-project access (hub) | Only registered projects are reachable; the `workspace.write` scope, each project's local approval and its `allowWrite` policy are enforced per call; names/ids are matched against the allowlist (a filesystem path is not a valid reference); `..`, absolute paths and symlinks are still contained to the chosen project; per-project sensitive-file rules and `.c2cignore` apply; the registry is re-read on every call so `workspace remove` takes effect immediately |
 | Over-broad registration | `c2c workspace add` refuses filesystem roots, your home directory and its parents, and C2C's state directory together with its parents and subdirectories (it holds tokens) |
 | Log credential leakage | Logger redacts token prefixes, bearer headers, token-like parameters, and pairing-code-shaped strings before writing |
-| Execution output leak | the agent may nominate test/build/lint logs; a local sanitizer redacts tokens, pairing-code-shaped strings and home paths, truncates size, and refuses private-key blocks entirely. Restricted items are listed without a body. ChatGPT still cannot run commands. |
+| Execution output leak | the agent may nominate test/build/lint logs; a local sanitizer redacts tokens, pairing-code-shaped strings and home paths, truncates size, and refuses private-key blocks entirely. Restricted items are listed without a body. |
+| Command execution | No free-form shell. `run_check` runs only checks the local user registered (`c2c exec add-check … --yes`), stored in the state directory, never in `.c2c.json`, so a repository cannot declare commands; it needs the `execution.run` scope, never runs for an unauthenticated caller, and is off until `c2c exec enable --yes` (missing or unreadable policy means off). ChatGPT picks a check by name and may append only existing, non-sensitive workspace paths limited to `[A-Za-z0-9._/@+-]` and not starting with `-` (safe both as argv and inside the Windows shell needed for `.cmd` shims). Checks run one at a time per workspace with a timeout (default 300 s, max 1800 s) that kills the process tree, stdin closed, `C2C_*` variables removed from the environment and `CI=1`; the log tail goes through the execution-output sanitizer. A check runs project code: with remote writes also on, ChatGPT can write a file and run it, so the two opt-ins are separate. `request_command` never runs anything: it records the argv (redacted) as `denied` or, in `ask-agent` mode, `pending` for the agent, which runs it with its own permission rules |
+| History reads | `git_history` resolves every ref through `rev-parse --verify` after a pattern check that rejects options, ranges and `ref:path` forms, so input never reaches git as an option; patches reuse the `git_diff` filter (sensitive paths withheld and counted) |
 | Generated media handoff | The connector's text write tools accept UTF-8 text only and limited DOCX paragraph editing cannot upload or import binary media (`delete_file` can still delete a binary file). The local executor explicitly imports the original browser download into a new workspace-relative path; signatures, size, containment and SVG active-content checks are enforced, and existing files are never overwritten. |
 | Checkpoint / resume dump | Session checkpoints store short protocol fields only (capped). Resume uses the existing chat or HANDOFF — no new protocol state, no log paste, no re-pairing. |
 
@@ -119,8 +121,9 @@ For DOCX, obtain the whole-file hash from `read_document` instead.
 `action`, `sizeBytes`, `sha256` (the new hash, `null` after delete) and
 `previousSha256` (`null` after create).
 
-Still absent: shell or command execution, a test runner, package installation,
-directory management and git mutation (commit, checkout, push). The server
-exposes no direct tools for these operations. Writing remains
+Still absent: a free-form shell, package installation, directory management and
+git mutation (commit, checkout, push). The server exposes no direct tools for
+these operations; `run_check` runs only locally registered checks and
+`request_command` only records requests. Writing remains
 possible only inside the limits above, and the standard C2C loop keeps all
 execution with the agent.

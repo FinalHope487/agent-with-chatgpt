@@ -9,6 +9,7 @@ export const SUPPORTED_SCOPES = [
   "git.read",
   "execution.read",
   "workspace.write",
+  "execution.run",
   "offline_access",
 ] as const;
 
@@ -18,7 +19,9 @@ export type Scope = (typeof SUPPORTED_SCOPES)[number];
 export const DEFAULT_SCOPES: readonly Scope[] = SUPPORTED_SCOPES;
 
 /** What an authorization falls back to when the client asked only for scopes we do not know. */
-export const READ_ONLY_SCOPES: readonly Scope[] = SUPPORTED_SCOPES.filter((scope) => scope !== "workspace.write");
+export const READ_ONLY_SCOPES: readonly Scope[] = SUPPORTED_SCOPES.filter(
+  (scope) => scope !== "workspace.write" && scope !== "execution.run"
+);
 
 export interface ClientRegistration {
   clientId: string;

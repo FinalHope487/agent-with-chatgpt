@@ -77,7 +77,7 @@ afterAll(async () => {
 });
 
 describe("MCP tools over Streamable HTTP", () => {
-  it("lists the twelve read tools and the six write tools", async () => {
+  it("lists the thirteen read tools, the six write tools and the two execution tools", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((tool) => tool.name).sort();
     expect(names).toEqual([
@@ -89,18 +89,22 @@ describe("MCP tools over Streamable HTTP", () => {
       "execution_output",
       "execution_summary",
       "git_diff",
+      "git_history",
       "git_status",
       "list_directory",
       "read_document",
       "read_document_image",
       "read_file",
       "read_image",
+      "request_command",
+      "run_check",
       "search_workspace",
       "test_status",
       "workspace_info",
       "write_file",
     ]);
-    // writing files is the only mutation; there is still no shell, git write or test runner
+    // still no free-form shell, git write or package install: run_check only runs locally
+    // registered checks and request_command never runs anything itself
     for (const forbidden of ["execute_shell", "run_tests", "git_commit", "install_package"]) {
       expect(names).not.toContain(forbidden);
     }
@@ -189,6 +193,21 @@ describe("MCP tools over Streamable HTTP", () => {
     const status = structuredJsonOf<{ isRepo: boolean; unstaged: { path: string }[] }>(result);
     expect(status.isRepo).toBe(true);
     expect(status.unstaged.some((entry) => entry.path === "src/index.ts")).toBe(true);
+  });
+
+  it("git_history lists commits and shows one", async () => {
+    const log = structuredJsonOf<{ commits: { sha: string; subject: string }[] }>(
+      await client.callTool({ name: "git_history", arguments: { action: "log" } })
+    );
+    expect(log.commits[0].subject).toBe("initial commit");
+    const shown = structuredJsonOf<{ commit: { subject: string }; diff: string }>(
+      await client.callTool({ name: "git_history", arguments: { action: "show", ref: log.commits[0].sha } })
+    );
+    expect(shown.commit.subject).toBe("initial commit");
+    expect(shown.diff).toContain("src/index.ts");
+    const bad = await client.callTool({ name: "git_history", arguments: { action: "show", ref: "--output=x" } });
+    expect(bad.isError).toBe(true);
+    expect(JSON.stringify(bad.content)).toContain("INVALID_REF");
   });
 
   it("git_diff shows the change", async () => {

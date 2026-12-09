@@ -37,7 +37,15 @@ export type WorkspaceErrorCode =
   | "DOCUMENT_EDIT_UNSUPPORTED"
   | "DOCUMENT_TEXT_MISMATCH"
   | "IMAGE_NOT_FOUND"
-  | "UNSUPPORTED_IMAGE";
+  | "UNSUPPORTED_IMAGE"
+  | "NOT_A_REPO"
+  | "INVALID_REF"
+  | "REF_NOT_FOUND"
+  | "GIT_COMMAND_FAILED"
+  | "EXEC_NOT_ENABLED"
+  | "CHECK_NOT_FOUND"
+  | "CHECK_BUSY"
+  | "INVALID_ARGUMENT";
 
 export class WorkspaceError extends Error {
   constructor(

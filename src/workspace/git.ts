@@ -8,9 +8,10 @@ export interface GitCommandResult {
   code: number | null;
 }
 
-export function runGit(root: string, args: string[]): GitCommandResult {
+export function runGit(root: string, args: string[], input?: string): GitCommandResult {
   const result = spawnSync("git", args, {
     cwd: root,
+    input,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     timeout: 30_000,
@@ -153,7 +154,7 @@ export interface GitDiffResult {
    * Set when git ran in a repository but the diff could not be produced. The
    * diff is then empty and must not be read as "no changes".
    */
-  error: { code: "GIT_COMMAND_FAILED" | "DIFF_TOO_LARGE"; message: string } | null;
+  error: { code: DiffErrorCode; message: string } | null;
   /** Changed or untracked entries withheld by the sensitive-file policy. */
   hidden: number;
   /**
@@ -223,42 +224,43 @@ function isInsideWorkTree(root: string): boolean {
   return check.ok && check.stdout.trim() === "true";
 }
 
-export function gitDiff(
-  target: GitTarget,
-  opts: GitDiffOptions = {},
-  relPath?: string
-): GitDiffResult {
+export type DiffErrorCode = "GIT_COMMAND_FAILED" | "DIFF_TOO_LARGE";
+
+export interface FilteredDiff {
+  /** False when listing the changes failed (callers decide whether that means "not a repo"). */
+  listed: boolean;
+  error: { code: DiffErrorCode; message: string } | null;
+  hidden: number;
+  text: string;
+}
+
+export function resolveTarget(target: GitTarget): { root: string; ignoreRules: IgnoreRules } {
   const root = typeof target === "string" ? target : target.root;
   const ignoreRules =
-    typeof target === "object" && target.ignoreRules
-      ? target.ignoreRules
-      : new IgnoreRules(root);
+    typeof target === "object" && target.ignoreRules ? target.ignoreRules : new IgnoreRules(root);
+  return { root, ignoreRules };
+}
 
-  const mode = opts.mode ?? "unstaged";
-  const offset = Math.max(0, Math.floor(opts.offset ?? 0));
-  const maxBytes = Math.min(256 * 1024, Math.max(1024, Math.floor(opts.maxBytes ?? 64 * 1024)));
-  const modeArgs = getDiffModeArgs(mode);
-
-  // Fail closed, but say so: an empty diff with no error reads as "no changes".
-  const failed = (
-    code: "GIT_COMMAND_FAILED" | "DIFF_TOO_LARGE",
-    message: string
-  ): GitDiffResult => ({ ...emptyDiff(mode, true), error: { code, message } });
-
+/**
+ * The patch for `revArgs` (e.g. [], ["--cached"], ["HEAD"], [a, b]) with every
+ * sensitive path withheld and counted. Shared by git_diff and git_history so both
+ * apply the same policy. Fails closed: an error never comes with a partial patch.
+ */
+export function filteredDiff(
+  root: string,
+  ignoreRules: IgnoreRules,
+  revArgs: string[],
+  relPath?: string
+): FilteredDiff {
   // 1. Full-workspace inventory using NUL separation and global rename detection
-  const listArgs = [
-    "diff",
-    "--name-status",
-    "-z",
-    "--find-renames=1%",
-    ...modeArgs,
-    "--",
-    ".",
-  ];
-  const listResult = runGit(root, listArgs);
+  const listResult = runGit(root, ["diff", "--name-status", "-z", "--find-renames=1%", ...revArgs, "--", "."]);
   if (!listResult.ok) {
-    if (!isInsideWorkTree(root)) return emptyDiff(mode, false);
-    return failed("GIT_COMMAND_FAILED", `git diff could not list changes (exit ${listResult.code}).`);
+    return {
+      listed: false,
+      error: { code: "GIT_COMMAND_FAILED", message: `git diff could not list changes (exit ${listResult.code}).` },
+      hidden: 0,
+      text: "",
+    };
   }
 
   let hidden = 0;
@@ -288,13 +290,101 @@ export function gitDiff(
     }
   }
 
-  // 2. Untracked files never appear in git diff; list them so a review does not miss them.
+  // 2. Fetch diffs for safe paths in bounded batches (path count + argv bytes)
+  let text = "";
+  let totalBytes = 0;
+  const MAX_AGGREGATE_DIFF_BYTES = 64 * 1024 * 1024;
+  for (const batch of chunkSafePaths(safePaths)) {
+    const pathspecs = batch.map((p) => `:(literal)${p}`);
+    const diffResult = runGit(root, ["diff", "--no-color", "--find-renames=1%", ...revArgs, "--", ...pathspecs]);
+    if (!diffResult.ok) {
+      return {
+        listed: true,
+        error: { code: "GIT_COMMAND_FAILED", message: `git diff failed (exit ${diffResult.code}).` },
+        hidden,
+        text: "",
+      };
+    }
+    const chunkBytes = Buffer.byteLength(diffResult.stdout, "utf8");
+    if (totalBytes + chunkBytes > MAX_AGGREGATE_DIFF_BYTES) {
+      return {
+        listed: true,
+        error: { code: "DIFF_TOO_LARGE", message: "The diff exceeds 64 MiB. Narrow it with path." },
+        hidden,
+        text: "",
+      };
+    }
+    text += diffResult.stdout;
+    totalBytes += chunkBytes;
+  }
+  return { listed: true, error: null, hidden, text };
+}
+
+export interface DiffPage {
+  totalBytes: number;
+  offset: number;
+  returnedBytes: number;
+  hasMore: boolean;
+  nextOffset: number | null;
+  diff: string;
+}
+
+/** One byte-offset page of a patch, never cut mid-line when more follows. */
+export function paginateDiff(text: string, offset: number, maxBytes: number): DiffPage {
+  const full = Buffer.from(text, "utf8");
+  const slice = full.subarray(offset, offset + maxBytes);
+  let page = slice.toString("utf8");
+  let sliceLen = slice.length;
+  if (offset + sliceLen < full.length) {
+    const lastNewline = page.lastIndexOf("\n");
+    if (lastNewline > 0) {
+      page = page.slice(0, lastNewline + 1);
+      sliceLen = Buffer.byteLength(page, "utf8");
+    }
+  }
+  const hasMore = offset + sliceLen < full.length;
+  return {
+    totalBytes: full.length,
+    offset,
+    returnedBytes: sliceLen,
+    hasMore,
+    nextOffset: hasMore ? offset + sliceLen : null,
+    diff: page,
+  };
+}
+
+export function clampDiffPaging(opts: { offset?: number; maxBytes?: number }): { offset: number; maxBytes: number } {
+  return {
+    offset: Math.max(0, Math.floor(opts.offset ?? 0)),
+    maxBytes: Math.min(256 * 1024, Math.max(1024, Math.floor(opts.maxBytes ?? 64 * 1024))),
+  };
+}
+
+export function gitDiff(
+  target: GitTarget,
+  opts: GitDiffOptions = {},
+  relPath?: string
+): GitDiffResult {
+  const { root, ignoreRules } = resolveTarget(target);
+  const mode = opts.mode ?? "unstaged";
+  const { offset, maxBytes } = clampDiffPaging(opts);
+
+  const patch = filteredDiff(root, ignoreRules, getDiffModeArgs(mode), relPath);
+  if (!patch.listed && !isInsideWorkTree(root)) return emptyDiff(mode, false);
+  // Fail closed, but say so: an empty diff with no error reads as "no changes".
+  if (!patch.listed) return { ...emptyDiff(mode, true), error: patch.error };
+
+  // Untracked files never appear in git diff; list them so a review does not miss them.
+  let hidden = patch.hidden;
   const untracked: string[] = [];
   let untrackedTruncated = false;
   if (mode !== "staged") {
     const others = runGit(root, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", "."]);
     if (!others.ok) {
-      return failed("GIT_COMMAND_FAILED", `git could not list untracked files (exit ${others.code}).`);
+      return {
+        ...emptyDiff(mode, true),
+        error: { code: "GIT_COMMAND_FAILED", message: `git could not list untracked files (exit ${others.code}).` },
+      };
     }
     for (const filePath of others.stdout.split("\0")) {
       if (!filePath || !isPathInScope(filePath, relPath)) continue;
@@ -305,62 +395,6 @@ export function gitDiff(
   }
 
   const base: GitDiffResult = { ...emptyDiff(mode, true), hidden, untracked, untrackedTruncated };
-  if (safePaths.length === 0) return base;
-
-  // 3. Fetch diffs for safe paths in bounded batches (path count + argv bytes)
-  const batches = chunkSafePaths(safePaths);
-  let combinedDiff = "";
-  let totalAggregateBytes = 0;
-  const MAX_AGGREGATE_DIFF_BYTES = 64 * 1024 * 1024;
-
-  for (const batch of batches) {
-    const pathspecs = batch.map((p) => `:(literal)${p}`);
-    const diffArgs = [
-      "diff",
-      "--no-color",
-      "--find-renames=1%",
-      ...modeArgs,
-      "--",
-      ...pathspecs,
-    ];
-    const diffResult = runGit(root, diffArgs);
-    if (!diffResult.ok) {
-      // Fail closed on any batch error: never return a partial diff as complete
-      return { ...base, error: { code: "GIT_COMMAND_FAILED", message: `git diff failed (exit ${diffResult.code}).` } };
-    }
-    if (diffResult.stdout) {
-      const chunkBytes = Buffer.byteLength(diffResult.stdout, "utf8");
-      if (totalAggregateBytes + chunkBytes > MAX_AGGREGATE_DIFF_BYTES) {
-        return {
-          ...base,
-          error: { code: "DIFF_TOO_LARGE", message: "The diff exceeds 64 MiB. Narrow it with path." },
-        };
-      }
-      combinedDiff += diffResult.stdout;
-      totalAggregateBytes += chunkBytes;
-    }
-  }
-
-  const full = Buffer.from(combinedDiff, "utf8");
-  const slice = full.subarray(offset, offset + maxBytes);
-  let text = slice.toString("utf8");
-  let sliceLen = slice.length;
-  // Avoid cutting mid-line when more content follows.
-  if (offset + sliceLen < full.length) {
-    const lastNewline = text.lastIndexOf("\n");
-    if (lastNewline > 0) {
-      text = text.slice(0, lastNewline + 1);
-      sliceLen = Buffer.byteLength(text, "utf8");
-    }
-  }
-  const hasMore = offset + sliceLen < full.length;
-  return {
-    ...base,
-    totalBytes: full.length,
-    offset,
-    returnedBytes: sliceLen,
-    hasMore,
-    nextOffset: hasMore ? offset + sliceLen : null,
-    diff: text,
-  };
+  if (patch.error) return { ...base, error: patch.error };
+  return { ...base, ...paginateDiff(patch.text, offset, maxBytes) };
 }

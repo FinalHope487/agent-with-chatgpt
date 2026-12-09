@@ -4,8 +4,12 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { Workspace, WorkspaceError } from "../workspace/manager.js";
 import { searchWorkspace } from "../workspace/search.js";
 import { gitDiff, gitInfo, gitStatus, type DiffMode } from "../workspace/git.js";
+import { gitBlame, gitLog, gitRangeDiff, gitShow } from "../workspace/history.js";
 import { executionRecordSchema, latestExecutionRecord, readExecutionRecords } from "../execution/records.js";
 import { listExecutionOutputs, readExecutionOutput } from "../execution/output.js";
+import { readExecPolicy } from "../execution/policy.js";
+import { checkRuns, runCheck } from "../execution/run.js";
+import { listRequests, MAX_ARG_LENGTH, MAX_ARGV, submitRequest } from "../execution/requests.js";
 import type { Logger } from "../logger/index.js";
 import { PRODUCT_NAME, VERSION } from "../version.js";
 import { readWorkspaceImage } from "../workspace/media.js";
@@ -64,6 +68,12 @@ function requireScope(authInfo: AuthInfo | undefined, scope: string): ToolResult
 function requireWriteScope(authInfo: AuthInfo | undefined): ToolResult | null {
   if (!authInfo) return fail("INSUFFICIENT_SCOPE", "Writing requires an authenticated token with the 'workspace.write' scope.");
   return requireScope(authInfo, "workspace.write");
+}
+
+/** Execution tools run project code, so like writes they never run for unauthenticated callers. */
+function requireRunScope(authInfo: AuthInfo | undefined): ToolResult | null {
+  if (!authInfo) return fail("INSUFFICIENT_SCOPE", "Running commands requires an authenticated token with the 'execution.run' scope.");
+  return requireScope(authInfo, "execution.run");
 }
 
 const gitIdentityOutputSchema = z.object({
@@ -174,6 +184,84 @@ const gitDiffOutputSchema = {
   hidden: z.number().int().nonnegative(),
   untracked: z.array(z.string()),
   untrackedTruncated: z.boolean(),
+};
+
+const commitSummarySchema = z.object({
+  sha: z.string(),
+  shortSha: z.string(),
+  author: z.string(),
+  date: z.string(),
+  subject: z.string(),
+});
+
+const gitHistoryOutputSchema = {
+  action: z.enum(["log", "show", "diff", "blame"]),
+  ref: z.string().nullable().optional(),
+  commits: z.array(commitSummarySchema).optional(),
+  nextSkip: z.number().int().nullable().optional(),
+  commit: commitSummarySchema
+    .extend({ parents: z.array(z.string()), message: z.string() })
+    .optional(),
+  base: z.string().optional(),
+  head: z.string().optional(),
+  mergeBase: z.string().nullable().optional(),
+  totalBytes: z.number().int().nonnegative().optional(),
+  offset: z.number().int().nonnegative().optional(),
+  returnedBytes: z.number().int().nonnegative().optional(),
+  hasMore: z.boolean().optional(),
+  nextOffset: z.number().int().nonnegative().nullable().optional(),
+  diff: z.string().optional(),
+  hidden: z.number().int().nonnegative().optional(),
+  path: z.string().optional(),
+  startLine: z.number().int().optional(),
+  endLine: z.number().int().optional(),
+  lines: z.array(z.object({ line: z.number().int(), sha: z.string(), text: z.string() })).optional(),
+  blameCommits: z
+    .record(z.object({ author: z.string(), date: z.string(), summary: z.string() }))
+    .optional(),
+};
+
+const checkRunSchema = z.object({
+  runId: z.number().int(),
+  check: z.string(),
+  args: z.array(z.string()),
+  startedAt: z.string(),
+  status: z.enum(["running", "finished"]),
+  exitCode: z.number().int().nullable().optional(),
+  timedOut: z.boolean().optional(),
+  durationMs: z.number().int().optional(),
+  outputId: z.number().int().optional(),
+  outputReadable: z.boolean().optional(),
+});
+
+const runCheckOutputSchema = {
+  action: z.enum(["list", "run"]),
+  enabled: z.boolean().optional(),
+  checks: z
+    .array(z.object({ name: z.string(), command: z.string(), args: z.enum(["none", "paths"]), timeoutSec: z.number().int() }))
+    .optional(),
+  running: checkRunSchema.nullable().optional(),
+  recent: z.array(checkRunSchema).optional(),
+  run: checkRunSchema.optional(),
+  message: z.string().optional(),
+};
+
+const commandRequestSchema = z.object({
+  id: z.number().int(),
+  argv: z.array(z.string()),
+  reason: z.string(),
+  status: z.enum(["denied", "pending", "declined", "done"]),
+  createdAt: z.string(),
+  resolvedAt: z.string().optional(),
+  note: z.string().optional(),
+  outputId: z.number().int().optional(),
+});
+
+const requestCommandOutputSchema = {
+  action: z.enum(["submit", "list"]),
+  request: commandRequestSchema.optional(),
+  requests: z.array(commandRequestSchema).optional(),
+  message: z.string().optional(),
 };
 
 const testStatusOutputSchema = {
@@ -511,6 +599,186 @@ export function createMcpServer(ctx: McpContext): McpServer {
         );
         if (result.error) return fail(result.error.code, result.error.message);
         return okStructured(result);
+      } catch (error) {
+        return mapError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "git_history",
+    {
+      title: "Git history",
+      description:
+        `Read committed history. action=log: commits (newest first) for ref, optionally only ` +
+        `those touching path; page with skip=nextSkip. action=show: one commit's metadata and ` +
+        `patch against its first parent. action=diff: patch from base to head (default HEAD); ` +
+        `with merge_base=true (default) it shows only head's side, like base...head. ` +
+        `action=blame: who last changed each line of path (start_line..end_line, at most 400 ` +
+        `lines; ref optional, default the working tree). Patches page by offset/nextOffset like ` +
+        `git_diff and withhold sensitive files, counted in "hidden". Refs are commit ids, ` +
+        `branches, tags or forms like HEAD~2; ranges such as a..b are not accepted. ` +
+        `An error result means the history could not be read, not that it is empty. ${UNTRUSTED_NOTE}`,
+      inputSchema: withWorkspace({
+        action: z.enum(["log", "show", "diff", "blame"]),
+        ref: z.string().optional().describe("log: start ref (default HEAD); show: required; blame: optional"),
+        base: z.string().optional().describe("diff: required base ref"),
+        head: z.string().optional().describe("diff: head ref (default HEAD)"),
+        merge_base: z.boolean().default(true).describe("diff: compare from the merge base (base...head)"),
+        path: z.string().optional().describe("Workspace-relative path filter (required for blame)"),
+        limit: z.number().int().min(1).max(100).default(20).describe("log: commits per page"),
+        skip: z.number().int().min(0).default(0).describe("log: commits to skip"),
+        start_line: z.number().int().min(1).optional().describe("blame: first line"),
+        end_line: z.number().int().min(1).optional().describe("blame: last line"),
+        offset: z.number().int().min(0).default(0).describe("show/diff: byte offset for pagination"),
+        max_bytes: z.number().int().min(1024).max(262144).default(65536),
+      }),
+      outputSchema: gitHistoryOutputSchema,
+      annotations: { readOnlyHint: true },
+    },
+    async (args, extra) => {
+      const denied = requireScope(extra.authInfo, "git.read");
+      if (denied) return denied;
+      const resolved = target(args);
+      if (!(resolved instanceof Workspace)) return resolved;
+      const workspace = resolved;
+      try {
+        const relPath = args.path ? workspace.resolve(args.path).rel : undefined;
+        const paging = { path: relPath, offset: args.offset, maxBytes: args.max_bytes };
+        switch (args.action) {
+          case "log":
+            return okStructured({
+              action: "log",
+              ...gitLog(workspace, { ref: args.ref, path: relPath, limit: args.limit, skip: args.skip }),
+            });
+          case "show": {
+            if (!args.ref) return fail("INVALID_ARGUMENTS", "show requires ref");
+            const result = gitShow(workspace, args.ref, paging);
+            if (result.error) return fail(result.error.code, result.error.message);
+            const { error: _error, ...rest } = result;
+            return okStructured({ action: "show", ...rest });
+          }
+          case "diff": {
+            if (!args.base) return fail("INVALID_ARGUMENTS", "diff requires base");
+            const result = gitRangeDiff(workspace, args.base, args.head ?? "HEAD", {
+              ...paging,
+              mergeBase: args.merge_base,
+            });
+            if (result.error) return fail(result.error.code, result.error.message);
+            const { error: _error, ...rest } = result;
+            return okStructured({ action: "diff", ...rest });
+          }
+          case "blame": {
+            if (!relPath) return fail("INVALID_ARGUMENTS", "blame requires path");
+            const { commits, ...rest } = gitBlame(workspace, relPath, {
+              ref: args.ref,
+              startLine: args.start_line,
+              endLine: args.end_line,
+            });
+            return okStructured({ action: "blame", ...rest, blameCommits: commits });
+          }
+        }
+      } catch (error) {
+        return mapError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "run_check",
+    {
+      title: "Run check",
+      description:
+        `Run a check (tests, typecheck, lint, build) that the local user registered for this ` +
+        `workspace. action=list shows the registered checks and recent runs; action=run starts ` +
+        `one by name. Checks with args "paths" accept up to 20 existing workspace-relative ` +
+        `paths (e.g. one test file); others take none. You cannot change the command itself. ` +
+        `The call waits up to about 50 seconds: a finished run returns outputId (read it with ` +
+        `execution_output action=read; the log keeps its last lines); a run still going returns ` +
+        `status "running" (call action=list later). One check runs at a time (CHECK_BUSY). ` +
+        `EXEC_NOT_ENABLED means the user has not turned this on: do not retry, tell the agent. ` +
+        `For any other command use request_command. ${UNTRUSTED_NOTE}`,
+      inputSchema: withWorkspace({
+        action: z.enum(["list", "run"]).default("list"),
+        name: z.string().optional().describe("run: registered check name"),
+        paths: z.array(z.string()).max(20).optional().describe("run: workspace-relative paths, for checks that take paths"),
+      }),
+      outputSchema: runCheckOutputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async (args, extra) => {
+      const denied = requireRunScope(extra.authInfo);
+      if (denied) return denied;
+      const resolved = target(args);
+      if (!(resolved instanceof Workspace)) return resolved;
+      const workspace = resolved;
+      try {
+        if (args.action === "list") {
+          const policy = readExecPolicy(workspace.id);
+          const checks = Object.entries(policy.checks).map(([name, check]) => ({
+            name,
+            command: check.argv.join(" ").slice(0, 300),
+            args: check.args,
+            timeoutSec: check.timeoutSec,
+          }));
+          return okStructured({ action: "list", enabled: policy.enabled, checks, ...checkRuns(workspace.id) });
+        }
+        if (!args.name) return fail("INVALID_ARGUMENTS", "run requires name");
+        const run = await runCheck(workspace, args.name, args.paths ?? []);
+        const message =
+          run.status === "running"
+            ? `Still running. Call run_check action=list later; when it has finished, read outputId with execution_output.`
+            : `Finished with exit code ${run.exitCode}${run.timedOut ? " (timed out)" : ""}. Read the log with execution_output action=read id=${run.outputId}.`;
+        return okStructured({ action: "run", run, message });
+      } catch (error) {
+        return mapError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "request_command",
+    {
+      title: "Request command",
+      description:
+        `Ask for a command that is not a registered check (see run_check). This never runs ` +
+        `anything itself. Depending on the user's local setting the request is either refused ` +
+        `and recorded (status "denied": the agent will mention it in its next report) or left for ` +
+        `the agent to approve and run (status "pending"; later "done" with an outputId for ` +
+        `execution_output, or "declined"). Give argv as separate arguments and a short reason. ` +
+        `action=list shows recent requests and their outcome. ${UNTRUSTED_NOTE}`,
+      inputSchema: withWorkspace({
+        action: z.enum(["submit", "list"]).default("submit"),
+        argv: z
+          .array(z.string().min(1).max(MAX_ARG_LENGTH))
+          .min(1)
+          .max(MAX_ARGV)
+          .optional()
+          .describe("submit: the command and its arguments, e.g. ['npm', 'ls', 'zod']"),
+        reason: z.string().max(500).optional().describe("submit: why the review needs it"),
+        limit: z.number().int().min(1).max(50).default(10).describe("list: how many recent requests"),
+      }),
+      outputSchema: requestCommandOutputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async (args, extra) => {
+      const denied = requireRunScope(extra.authInfo);
+      if (denied) return denied;
+      const resolved = target(args);
+      if (!(resolved instanceof Workspace)) return resolved;
+      const workspace = resolved;
+      try {
+        const strip = ({ reported: _reported, ...rest }: { reported?: boolean } & z.infer<typeof commandRequestSchema>) => rest;
+        if (args.action === "list") {
+          return okStructured({ action: "list", requests: listRequests(workspace.id, { limit: args.limit }).map(strip) });
+        }
+        if (!args.argv || !args.reason) return fail("INVALID_ARGUMENTS", "submit requires argv and reason");
+        const request = submitRequest(workspace.id, readExecPolicy(workspace.id), args.argv, args.reason);
+        const message =
+          request.status === "pending"
+            ? `Waiting for the agent. Check later with request_command action=list.`
+            : `Refused by the local policy and recorded; the agent will mention it. Do not retry.`;
+        return okStructured({ action: "submit", request: strip(request), message });
       } catch (error) {
         return mapError(error);
       }

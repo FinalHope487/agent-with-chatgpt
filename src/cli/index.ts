@@ -89,6 +89,15 @@ import {
 } from "../session/state.js";
 import { appendExecutionRecord } from "../execution/records.js";
 import { saveExecutionOutput } from "../execution/output.js";
+import {
+  CHECK_NAME_PATTERN,
+  DEFAULT_TIMEOUT_SEC,
+  MAX_TIMEOUT_SEC,
+  readExecPolicy,
+  updateExecPolicy,
+  type ExecPolicy,
+} from "../execution/policy.js";
+import { listRequests, RequestError, resolveRequest, takeAgentInbox } from "../execution/requests.js";
 import { importMediaAsset } from "../media/import.js";
 import { isUpdateAvailable } from "../update/check.js";
 
@@ -1042,6 +1051,252 @@ workspaceCmd
       handleHubError(error, opts.json);
     }
   });
+
+// ---------------------------------------------------------------- exec (run_check / request_command)
+
+const execCmd = program
+  .command("exec")
+  .description("Control what ChatGPT may run in this project: registered checks and command requests");
+
+function requireRegistered(workspace: Workspace): void {
+  if (!listRegistered().some((w) => w.id === workspace.id)) {
+    throw new HubError("WORKSPACE_NOT_REGISTERED", "Register the project first: c2c workspace add -w <project>.");
+  }
+}
+
+function requireYes(yes: boolean, what: string): void {
+  if (!yes) {
+    throw new HubError("CONFIRMATION_REQUIRED", `Ask the user first. Re-run with --yes only after they approve ${what}.`);
+  }
+}
+
+function execStatusPayload(workspace: Workspace, policy: ExecPolicy) {
+  const pending = listRequests(workspace.id, { status: "pending", limit: 100 }).length;
+  return {
+    workspaceId: workspace.id,
+    name: workspace.name,
+    enabled: policy.enabled,
+    unlisted: policy.unlisted,
+    checks: policy.checks,
+    pendingRequests: pending,
+    updatedAt: policy.updatedAt ?? null,
+  };
+}
+
+function printExecStatus(workspace: Workspace, policy: ExecPolicy, json: boolean): void {
+  const payload = execStatusPayload(workspace, policy);
+  if (json) {
+    say(JSON.stringify({ ok: true, ...payload }));
+    return;
+  }
+  say(`${payload.name}（${payload.workspaceId}）：${payload.enabled ? "ChatGPT 可以执行已登记的检查" : "ChatGPT 不能执行命令"}`);
+  say(`  清单外命令：${payload.unlisted === "ask-agent" ? "交给 agent 决定" : "直接拒绝并记录"}  待处理请求：${payload.pendingRequests}`);
+  const names = Object.entries(payload.checks);
+  if (names.length === 0) say("  尚未登记检查");
+  for (const [name, def] of names) {
+    say(`  ${name}: ${def.argv.join(" ")}  （参数：${def.args}，超时 ${def.timeoutSec}s）`);
+  }
+}
+
+execCmd
+  .command("status", { isDefault: true })
+  .description("Show whether ChatGPT may run checks here, the registered checks and pending requests")
+  .option("-w, --workspace <path>", "project folder (default: current directory)")
+  .option("--json", "machine-readable output", false)
+  .action((opts: { workspace?: string; json: boolean }) => {
+    try {
+      const workspace = new Workspace(resolveWorkspace(opts.workspace));
+      printExecStatus(workspace, readExecPolicy(workspace.id), opts.json);
+    } catch (error) {
+      handleHubError(error, opts.json);
+    }
+  });
+
+execCmd
+  .command("enable")
+  .description("Record that the user approved ChatGPT running the registered checks (takes effect on the next call)")
+  .option("-w, --workspace <path>", "project folder (default: current directory)")
+  .option("--yes", "the user has just approved this", false)
+  .option("--json", "machine-readable output", false)
+  .action((opts: { workspace?: string; yes: boolean; json: boolean }) => {
+    try {
+      const workspace = new Workspace(resolveWorkspace(opts.workspace));
+      requireRegistered(workspace);
+      requireYes(opts.yes, "ChatGPT running checks in this project");
+      printExecStatus(workspace, updateExecPolicy(workspace.id, (p) => ({ ...p, enabled: true })), opts.json);
+    } catch (error) {
+      handleHubError(error, opts.json);
+    }
+  });
+
+execCmd
+  .command("disable")
+  .description("Stop ChatGPT running checks here; command requests are then refused and recorded")
+  .option("-w, --workspace <path>", "project folder (default: current directory)")
+  .option("--json", "machine-readable output", false)
+  .action((opts: { workspace?: string; json: boolean }) => {
+    try {
+      const workspace = new Workspace(resolveWorkspace(opts.workspace));
+      printExecStatus(workspace, updateExecPolicy(workspace.id, (p) => ({ ...p, enabled: false })), opts.json);
+    } catch (error) {
+      handleHubError(error, opts.json);
+    }
+  });
+
+execCmd
+  .command("mode <mode>")
+  .description("What happens to commands outside the registered checks: deny (refuse and record) or ask-agent")
+  .option("-w, --workspace <path>", "project folder (default: current directory)")
+  .option("--json", "machine-readable output", false)
+  .action((mode: string, opts: { workspace?: string; json: boolean }) => {
+    try {
+      if (mode !== "deny" && mode !== "ask-agent") throw new InvalidArgumentError("mode must be deny or ask-agent");
+      const workspace = new Workspace(resolveWorkspace(opts.workspace));
+      printExecStatus(workspace, updateExecPolicy(workspace.id, (p) => ({ ...p, unlisted: mode })), opts.json);
+    } catch (error) {
+      handleHubError(error, opts.json);
+    }
+  });
+
+execCmd
+  .command("add-check <name> <argv...>")
+  .description("Register a check ChatGPT may run by name, e.g. c2c exec add-check test --paths --yes -- pnpm vitest run")
+  .option("-w, --workspace <path>", "project folder (default: current directory)")
+  .option("--paths", "let ChatGPT append workspace paths (e.g. one test file)", false)
+  .option("--timeout <sec>", `kill the check after this many seconds (max ${MAX_TIMEOUT_SEC})`, parseInteger, DEFAULT_TIMEOUT_SEC)
+  .option("--yes", "the user has approved this exact command", false)
+  .option("--json", "machine-readable output", false)
+  .action(
+    (name: string, argv: string[], opts: { workspace?: string; paths: boolean; timeout: number; yes: boolean; json: boolean }) => {
+      try {
+        if (!CHECK_NAME_PATTERN.test(name)) {
+          throw new InvalidArgumentError("check name: lowercase letters, digits, . _ - (max 40)");
+        }
+        if (opts.timeout < 1 || opts.timeout > MAX_TIMEOUT_SEC) {
+          throw new InvalidArgumentError(`timeout must be 1-${MAX_TIMEOUT_SEC} seconds`);
+        }
+        const workspace = new Workspace(resolveWorkspace(opts.workspace));
+        requireRegistered(workspace);
+        requireYes(opts.yes, `this command as check '${name}': ${argv.join(" ")}`);
+        const policy = updateExecPolicy(workspace.id, (p) => ({
+          ...p,
+          checks: { ...p.checks, [name]: { argv, args: opts.paths ? "paths" : "none", timeoutSec: opts.timeout } },
+        }));
+        printExecStatus(workspace, policy, opts.json);
+      } catch (error) {
+        handleHubError(error, opts.json);
+      }
+    }
+  );
+
+execCmd
+  .command("remove-check <name>")
+  .description("Unregister a check")
+  .option("-w, --workspace <path>", "project folder (default: current directory)")
+  .option("--json", "machine-readable output", false)
+  .action((name: string, opts: { workspace?: string; json: boolean }) => {
+    try {
+      const workspace = new Workspace(resolveWorkspace(opts.workspace));
+      const policy = updateExecPolicy(workspace.id, (p) => {
+        const checks = { ...p.checks };
+        delete checks[name];
+        return { ...p, checks };
+      });
+      printExecStatus(workspace, policy, opts.json);
+    } catch (error) {
+      handleHubError(error, opts.json);
+    }
+  });
+
+execCmd
+  .command("inbox")
+  .description("Command requests the agent must handle (pending) or mention in its next report (newly denied)")
+  .option("-w, --workspace <path>", "project folder (default: current directory)")
+  .option("--json", "machine-readable output", false)
+  .action((opts: { workspace?: string; json: boolean }) => {
+    try {
+      const workspace = new Workspace(resolveWorkspace(opts.workspace));
+      const inbox = takeAgentInbox(workspace.id);
+      if (opts.json) {
+        say(JSON.stringify({ ok: true, ...inbox }));
+        return;
+      }
+      if (inbox.pending.length === 0 && inbox.denied.length === 0) say("没有待处理或新拒绝的命令请求");
+      for (const r of inbox.pending) say(`待处理 #${r.id}: ${r.argv.join(" ")}  理由：${r.reason}`);
+      for (const r of inbox.denied) say(`已拒绝 #${r.id}: ${r.argv.join(" ")}  理由：${r.reason}`);
+    } catch (error) {
+      handleHubError(error, opts.json);
+    }
+  });
+
+execCmd
+  .command("requests")
+  .description("List recent command requests from ChatGPT")
+  .option("-w, --workspace <path>", "project folder (default: current directory)")
+  .option("--limit <n>", "how many", parseNonNegativeInteger, 20)
+  .option("--json", "machine-readable output", false)
+  .action((opts: { workspace?: string; limit: number; json: boolean }) => {
+    try {
+      const workspace = new Workspace(resolveWorkspace(opts.workspace));
+      const requests = listRequests(workspace.id, { limit: opts.limit });
+      if (opts.json) {
+        say(JSON.stringify({ ok: true, requests }));
+        return;
+      }
+      if (requests.length === 0) say("没有命令请求");
+      for (const r of requests) say(`#${r.id} [${r.status}] ${r.argv.join(" ")}  理由：${r.reason}`);
+    } catch (error) {
+      handleHubError(error, opts.json);
+    }
+  });
+
+execCmd
+  .command("resolve <id>")
+  .description("Record the agent's decision on a pending request: --declined, or --done with the command's output")
+  .option("-w, --workspace <path>", "project folder (default: current directory)")
+  .option("--declined", "the agent (or user) decided not to run it", false)
+  .option("--done", "the agent ran it; pass --output-file and --exit-code", false)
+  .option("--note <text>", "short note ChatGPT will see")
+  .option("--output-file <path>", "read the command's output from a local file")
+  .option("--exit-code <n>", "numeric exit code", parseInteger)
+  .option("--json", "machine-readable output", false)
+  .action(
+    (
+      id: string,
+      opts: { workspace?: string; declined: boolean; done: boolean; note?: string; outputFile?: string; exitCode?: number; json: boolean }
+    ) => {
+      try {
+        if (opts.declined === opts.done) throw new InvalidArgumentError("pass exactly one of --declined or --done");
+        const requestId = parseNonNegativeInteger(id);
+        const workspace = new Workspace(resolveWorkspace(opts.workspace));
+        let outputId: number | undefined;
+        if (opts.done && opts.outputFile !== undefined) {
+          const request = listRequests(workspace.id, { limit: 100 }).find((r) => r.id === requestId);
+          const saved = saveExecutionOutput(workspace.id, {
+            command: request ? request.argv.join(" ") : `request #${requestId}`,
+            raw: readCappedUtf8(path.resolve(opts.outputFile), MAX_RECORD_OUTPUT_READ),
+            exitCode: opts.exitCode ?? null,
+          });
+          outputId = saved.id;
+        }
+        const resolved = resolveRequest(workspace.id, requestId, {
+          status: opts.done ? "done" : "declined",
+          note: opts.note,
+          outputId,
+        });
+        if (opts.json) say(JSON.stringify({ ok: true, request: resolved }));
+        else check(`请求 #${resolved.id} 已标记为 ${resolved.status}${outputId !== undefined ? `（输出 id ${outputId}）` : ""}`);
+      } catch (error) {
+        if (error instanceof RequestError) {
+          if (opts.json) say(JSON.stringify({ ok: false, error: error.message, code: error.code }));
+          else cross(error.message);
+          process.exitCode = 1;
+          return;
+        }
+        handleHubError(error, opts.json);
+      }
+    }
+  );
 
 // ---------------------------------------------------------------- sandbox-allow (Codex writable_roots, macOS + Windows)
 

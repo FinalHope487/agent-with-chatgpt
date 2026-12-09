@@ -311,11 +311,11 @@ describe("hub MCP server", () => {
     delete process.env.C2C_STATE_DIR;
   });
 
-  it("exposes list_workspaces plus 12 read and 6 write tools with workspace arguments", async () => {
+  it("exposes list_workspaces plus 13 read, 6 write and 2 execution tools with workspace arguments", async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
     expect(names).toContain("list_workspaces");
-    expect(names).toHaveLength(19); // list_workspaces + 12 read tools + 6 write tools
+    expect(names).toHaveLength(22); // list_workspaces + 13 read + 6 write + 2 execution tools
     for (const [name, readOnlyHint] of [["read_document", true], ["read_document_image", true], ["edit_document", false]] as const) {
       const tool = tools.find((t) => t.name === name);
       expect(tool?.annotations?.readOnlyHint, name).toBe(readOnlyHint);
@@ -505,7 +505,7 @@ describe("hub MCP server", () => {
 });
 
 describe("single-project mode is unchanged by hub support", () => {
-  it("exposes twelve read tools and six write tools without a workspace argument", async () => {
+  it("exposes thirteen read, six write and two execution tools without a workspace argument", async () => {
     const stateDir = isolateStateDir();
     const root = makeTmpDir("single");
     makeGitRepo(root);
@@ -524,7 +524,7 @@ describe("single-project mode is unchanged by hub support", () => {
     );
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(18);
+      expect(tools).toHaveLength(21);
       expect(tools.map((t) => t.name)).not.toContain("list_workspaces");
       // the original input arguments of every tool, exactly (taken from HEAD's src/mcp/server.ts)
       const original: Record<string, string[]> = {
@@ -537,6 +537,9 @@ describe("single-project mode is unchanged by hub support", () => {
         search_workspace: ["glob", "limit", "path", "query", "regex"],
         git_status: [],
         git_diff: ["max_bytes", "mode", "offset", "path"],
+        git_history: ["action", "base", "end_line", "head", "limit", "max_bytes", "merge_base", "offset", "path", "ref", "skip", "start_line"],
+        run_check: ["action", "name", "paths"],
+        request_command: ["action", "argv", "limit", "reason"],
         test_status: [],
         execution_summary: ["limit"],
         execution_output: ["action", "id", "limit"],
