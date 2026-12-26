@@ -74,7 +74,7 @@ c2c workspace add -w <项目路径> --json
 c2c doctor -w hub --json
 ```
 
-`c2c` 是本仓库的命令行工具。没有全局命令时用 `node "<checkout>/bin/c2c.js" <命令>`。这些都由你的 Agent 代劳。如果 doctor 返回 `chatgptRepair.needed: true`，应保留该报告并按 Skill 的重连流程完成修复后再继续工作；后续返回 `needed: false` 不代表尚未完成的修复已取消。
+`c2c` 是本仓库的命令行工具。没有全局命令时用 `node "<checkout>/bin/c2c.js" <命令>`。这些都由你的 Agent 代劳。
 
 **连接方式。** Cloudflare Quick Tunnel 不需要域名，但重启后地址会变，需要重建 ChatGPT 连接器。如果你有 DNS 托管在 Cloudflare 的域名，可以获得固定地址、减少修复操作（只需设置一次：`c2c prefs set --default-zone <域名>`）。固定域名不是必需的。
 
@@ -104,7 +104,7 @@ c2c doctor -w hub --json
 
 ## 安全与限制
 
-- **受控的文件写入。** 连接器提供六个写入工具：五个文本文件工具（`create_file`、`write_file`、`edit_file`、`append_file`、`delete_file`）和用于 DOCX 的 `edit_document`。它们需要 `workspace.write` OAuth 权限，客户端未明确请求权限范围时，新的授权默认带有该权限（明确请求的权限范围可以不含写入权限）。修改已有文件还必须提供该文件当前内容的 SHA-256，过期的写入会被拒绝；`.git`、`.c2c.json`、`.c2cignore` 受保护。这不是跨进程锁。
+- **受控的文件写入。** ChatGPT 可以在你的项目里新建、修改、删除文本文件，以及编辑 DOCX 文件。基于过期内容的写入会被拒绝；`.git`、`.c2c.json`、`.c2cignore` 受保护。具体的工具与 OAuth 权限见[安全说明](docs/security.md)。
 - **文档访问。** 用本机带 lxml 的 Python 读取可信的 `.docx` 文件并做有限编辑。编辑和页面渲染还需要 Windows 与 Microsoft Word；页面渲染另需 Poppler。
   依赖不会自动安装。详见[文档访问](docs/document-access.md)。
 - **默认关闭，由你批准。** 每个项目的远程写入在你批准之前都是关闭的；对应命令是 `c2c workspace enable-write -w <project> --yes`，Agent 只在你同意后执行；第一次想让 ChatGPT 改文件时，Agent 会来问你。`c2c workspace write-status` 查看状态，`c2c workspace disable-write` 再次关闭，都不需要重启。在项目的 `.c2c.json` 里设置 `"allowWrite": false` 可以彻底禁止写入；该文件本身不可被远程写入，只有你能修改。写入功能上线前签发的令牌仍是只读，重新授权后才会获得写入权限。

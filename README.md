@@ -74,7 +74,7 @@ c2c workspace add -w <project-path> --json
 c2c doctor -w hub --json
 ```
 
-`c2c` is this repo's CLI. Without a global command, run `node "<checkout>/bin/c2c.js" <command>`. Your agent does this for you. If doctor reports `chatgptRepair.needed: true`, keep that report and follow the Skill's reconnect workflow before resuming work; a later `needed: false` does not cancel an unfinished repair.
+`c2c` is this repo's CLI. Without a global command, run `node "<checkout>/bin/c2c.js" <command>`. Your agent does this for you.
 
 **Connection choice.** A Cloudflare Quick Tunnel needs no domain, but its address changes when it restarts, and then the ChatGPT connector must be recreated. A domain whose DNS is on Cloudflare gives a fixed address and fewer repairs (`c2c prefs set --default-zone <domain>`, once). The fixed domain is optional.
 
@@ -104,7 +104,7 @@ The install asks you these questions once. You can also say **"Set up ChatGPT in
 
 ## Security and limits
 
-- **Controlled file writes.** The connector offers six write tools: five text-file tools (`create_file`, `write_file`, `edit_file`, `append_file`, `delete_file`) and `edit_document` for DOCX. They need the `workspace.write` OAuth scope, which a new authorization gets by default when the client does not request explicit scopes (an explicit scope request may omit write permission). Changing an existing file also needs the SHA-256 of its current content, so a stale write is refused; `.git`, `.c2c.json` and `.c2cignore` are protected. This is not a cross-process lock.
+- **Controlled file writes.** ChatGPT can create, edit and delete text files and edit DOCX files in your projects. A write based on an outdated copy of a file is refused, and `.git`, `.c2c.json` and `.c2cignore` are protected. Exact tools and OAuth scopes are in [Security](docs/security.md).
 - **Document access.** Read and make limited edits to trusted `.docx` files using local Python with lxml. Editing and page rendering also need Windows and Microsoft Word; page rendering additionally needs Poppler.
   Dependencies are never installed automatically. See [Document access](docs/document-access.md).
 - **Off until you approve.** Remote writes are off in every project until you approve them; the command is `c2c workspace enable-write -w <project> --yes`, which your agent runs only after you approve; your agent asks you the first time you want ChatGPT to edit files. `c2c workspace write-status` shows the state and `c2c workspace disable-write` turns it off again, with no restart. Set `"allowWrite": false` in a project's `.c2c.json` to forbid writes outright; the file is write-protected, so only you can change it. Tokens issued before write support existed stay read-only until you authorize again.
